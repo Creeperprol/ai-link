@@ -18,14 +18,53 @@ struct PeerInfo: Codable, Identifiable, Equatable {
     let isHost: Bool
     let seen: Double
     let watchdog: WatchdogStatus?
+    /// "working", "idle" or "waiting" (a permission prompt), from the Mac's cloud agent.
+    var state: String? = nil
+    /// The last lines of the session's screen, plain text, for the grid square.
+    var tail: String? = nil
+    var openTasks: Int? = nil
 }
 
+/// A task from the Tasks tab (or a link board task from the LAN server: all fields are optional).
 struct TaskInfo: Codable, Identifiable, Equatable {
     let id: String
-    let to: String?
-    let status: String?
-    let text: String?
+    var text: String? = nil
+    var to: String? = nil
+    var toName: String? = nil
+    var status: String? = nil
+    var at: Double? = nil
+    var doneAt: Double? = nil
+    var summary: String? = nil
+    var files: [String]? = nil
+    var urls: [String]? = nil
+    var notes: String? = nil
+    var tail: String? = nil
+    var hasPreview: Bool? = nil
+}
+
+struct UsageLimit: Codable, Equatable, Identifiable {
+    let kind: String
+    let percentUsed: Double
+    let resetsAt: Double?
+    var id: String { kind }
+}
+
+struct UsageSession: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let model: String
+    let effort: String
+    let ctxPct: Double
+    let ctxUsed: Double
+    let ctxLimit: Double
+    let costUsd: Double?
     let at: Double?
+}
+
+struct UsageInfo: Codable, Equatable {
+    let limits: [UsageLimit]
+    let sessions: [UsageSession]
+    let updatedAt: Double?
 }
 
 struct StatusResponse: Codable {
@@ -35,6 +74,7 @@ struct StatusResponse: Codable {
     let peers: [PeerInfo]
     let tasks: [TaskInfo]
     let updatedAt: Double
+    var usage: UsageInfo? = nil
 }
 
 struct PaneResponse: Codable {
@@ -49,6 +89,22 @@ struct PromptPayload: Codable {
     let text: String
     let kind: String
     let fromName: String
+}
+
+struct TaskPayload: Codable {
+    let to: String
+    let text: String
+    let cli: String
+}
+
+struct TaskCreated: Codable {
+    let ok: Bool
+    let id: String
+}
+
+struct PreviewResponse: Codable {
+    let id: String
+    let data: String
 }
 
 struct PromptDelivery: Codable {

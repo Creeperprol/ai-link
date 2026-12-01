@@ -1,361 +1,736 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
-struct ContentView: View {
-    @StateObject private var client = AILinkClient()
-    @State private var selectedTarget: String = "all"
-    @State private var promptKind: String = "raw"
-    @State private var promptText: String = ""
-    @FocusState private var promptFocused: Bool
-    @State private var showSettings = false
-    @State private var inspectedPeer: PeerInfo?
-    @State private var renamingPeer: PeerInfo?
-    @State private var renameText = ""
+// MARK: - Look
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                statusHeader
-                Divider()
-                peerList
-                Divider()
-                promptComposer
-            }
-            #if os(macOS)
-            .frame(minWidth: 520, minHeight: 480)
-            #endif
-            .navigationTitle("AI Remote")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .automatic) {
-                    Menu {
-                        Button("New Claude") { Task { await client.spawn(cli: "claude") } }
-                        Button("New Codex") { Task { await client.spawn(cli: "codex") } }
-                        Button("New agy") { Task { await client.spawn(cli: "agy") } }
-                    } label: {
-                        Label("New Session", systemImage: "plus")
-                    }
-                }
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsSheet(client: client)
-            }
-            .sheet(item: $inspectedPeer) { peer in
-                PaneViewerSheet(client: client, peer: peer)
-            }
-            .alert("Rename Chat", isPresented: Binding(
-                get: { renamingPeer != nil },
-                set: { if !$0 { renamingPeer = nil } }
-            )) {
-                TextField("Chat name", text: $renameText)
-                Button("Save") {
-                    if let p = renamingPeer {
-                        client.setCustomName(renameText, for: p.id)
-                    }
-                    renamingPeer = nil
-                }
-                Button("Cancel", role: .cancel) { renamingPeer = nil }
-            }
-            .onOpenURL { client.pair(from: $0) }
-            .onAppear { client.startPolling() }
-            .onDisappear { client.stopPolling() }
-        }
-    }
+private enum Theme {
+    static let bg = Color(red: 0.043, green: 0.051, blue: 0.063)
+    static let card = Color(red: 0.086, green: 0.098, blue: 0.118)
+    static let line = Color.white.opacity(0.07)
+    static let screen = Color(red: 0.02, green: 0.024, blue: 0.03)
 
-    private var statusHeader: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(client.isConnected ? Color.green : Color.red)
-                .frame(width: 9, height: 9)
-                .shadow(color: (client.isConnected ? Color.green : Color.red).opacity(0.6), radius: 3)
-            if let status = client.status {
-                Text("\(status.machine) · \(status.peers.count) session\(status.peers.count == 1 ? "" : "s")")
-                    .font(.subheadline.weight(.medium))
-            } else {
-                Text(client.lastError ?? "Disconnected")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button {
-                Task { await client.fetchStatus() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.borderless)
-            .help("Refresh")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
-    }
-
-    private var peerList: some View {
-        let peers = client.status?.peers ?? []
-        return Group {
-            if peers.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(.secondary)
-                    Text(client.isConnected ? "No active sessions" : "Not connected")
-                        .font(.headline)
-                    Text(client.isConnected
-                         ? "Start AI sessions in tmux, or open a new one with the + button."
-                         : "Open Settings to set the server URL and key, and make sure cloud-agent.mjs is running on your Mac.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
-                    if !client.isConnected {
-                        Button("Open Settings") { showSettings = true }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(24)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(peers) { peer in
-                            PeerRow(
-                                peer: peer,
-                                displayName: client.displayName(for: peer),
-                                isTarget: selectedTarget == peer.id,
-                                onSelect: { selectedTarget = peer.id },
-                                onInspect: { inspectedPeer = peer },
-                                onRename: {
-                                    renameText = client.displayName(for: peer)
-                                    renamingPeer = peer
-                                },
-                                onNudge: { action in
-                                    Task { await client.nudge(id: peer.id, action: action) }
-                                }
-                            )
-                        }
-                    }
-                    .padding(14)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var promptComposer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Picker("To", selection: $selectedTarget) {
-                    Text("All Peers").tag("all")
-                    ForEach(client.status?.peers ?? []) { peer in
-                        Text("\(client.displayName(for: peer)) (\(peer.cli)\(peer.pane.isEmpty ? "" : " \(peer.pane)"))").tag(peer.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
-
-                Picker("Mode", selection: $promptKind) {
-                    Text("Raw").tag("raw")
-                    Text("Message").tag("msg")
-                    Text("Task").tag("task")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 240)
-                Spacer(minLength: 0)
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Send prompt to terminal...", text: $promptText, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    .onSubmit(send)
-                    .focused($promptFocused)
-
-                #if os(iOS)
-                if promptFocused {
-                    Button {
-                        promptFocused = false
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .frame(width: 20, height: 20)
-                    }
-                    .buttonStyle(.bordered)
-                    .clipShape(Circle())
-                    .accessibilityLabel("Hide keyboard")
-                }
-                #endif
-
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.body.weight(.bold))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.borderedProminent)
-                .clipShape(Circle())
-                .disabled(promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !client.isConnected)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help("Send (⌘↩)")
-            }
-
-            if let msg = client.lastDeliveryMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(14)
-        .background(.bar)
-    }
-
-    private func send() {
-        let text = promptText
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, client.isConnected else { return }
-        promptText = ""
-        Task { await client.sendPrompt(to: selectedTarget, text: text, kind: promptKind) }
-    }
-}
-
-private struct PeerRow: View {
-    let peer: PeerInfo
-    let displayName: String
-    let isTarget: Bool
-    let onSelect: () -> Void
-    let onInspect: () -> Void
-    let onRename: () -> Void
-    let onNudge: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle().fill(cliColor).frame(width: 8, height: 8)
-                Text(displayName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(peer.cli)
-                    .font(.caption2.monospaced())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(cliColor.opacity(0.18))
-                    .foregroundStyle(cliColor)
-                    .clipShape(Capsule())
-                if !peer.pane.isEmpty {
-                    Text(peer.pane)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                if peer.remote {
-                    Label(peer.machine, systemImage: "network")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                watchdogBadge
-                if isTarget {
-                    Label("Target", systemImage: "scope")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-
-            if !peer.cwd.isEmpty {
-                Text(peer.cwd)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-
-            if let snippet = peer.watchdog?.snippet, !snippet.isEmpty {
-                Text(snippet)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-
-            if let wd = peer.watchdog, wd.state != "ok", !wd.reason.isEmpty {
-                Text(wd.reason)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-
-            HStack(spacing: 8) {
-                if !peer.remote && !peer.pane.isEmpty {
-                    Button(action: onInspect) {
-                        Label("Terminal", systemImage: "terminal")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                } else {
-                    Spacer(minLength: 0)
-                }
-                Button(action: onSelect) { Image(systemName: "scope").frame(minWidth: 22) }
-                    .help("Send prompts here")
-                Button(action: onRename) { Image(systemName: "pencil").frame(minWidth: 22) }
-                    .help("Rename")
-                if !peer.remote && !peer.pane.isEmpty {
-                    Menu {
-                        Button("Send Enter") { onNudge("enter") }
-                        Button("Send Yes (y + Enter)") { onNudge("yes") }
-                        Button("Send Esc") { onNudge("esc") }
-                        Button("Send Ctrl-C", role: .destructive) { onNudge("ctrl-c") }
-                    } label: {
-                        Image(systemName: "hand.tap").frame(minWidth: 22)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .font(.callout.weight(.medium))
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-        }
-        .padding(12)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(isTarget ? Color.accentColor.opacity(0.7) : Color.secondary.opacity(0.15), lineWidth: isTarget ? 1.5 : 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14))
-        .onTapGesture(perform: onSelect)
-    }
-
-    private var cliColor: Color {
-        switch peer.cli.lowercased() {
-        case "claude": return .orange
-        case "codex": return .green
-        case "agy": return .cyan
+    static func cli(_ cli: String) -> Color {
+        switch cli.lowercased() {
+        case "claude": return Color(red: 0.95, green: 0.55, blue: 0.30)
+        case "codex": return Color(red: 0.35, green: 0.85, blue: 0.55)
+        case "agy": return Color(red: 0.35, green: 0.80, blue: 0.95)
         default: return .accentColor
         }
     }
 
-    @ViewBuilder
-    private var watchdogBadge: some View {
-        let state = peer.watchdog?.state ?? "ok"
-        if state != "ok" {
-            Text(state.uppercased())
-                .font(.caption2.bold())
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(state == "rate_limited" ? Color.red.opacity(0.2) : Color.orange.opacity(0.2))
-                .foregroundStyle(state == "rate_limited" ? Color.red : Color.orange)
-                .clipShape(Capsule())
+    static func state(_ s: String?) -> (Color, String, String) {
+        switch s {
+        case "waiting": return (Color(red: 1.0, green: 0.36, blue: 0.36), "Needs you", "hand.raised.fill")
+        case "working": return (Color(red: 1.0, green: 0.76, blue: 0.28), "Working", "bolt.fill")
+        default: return (Color(red: 0.45, green: 0.85, blue: 0.55), "Idle", "moon.zzz.fill")
         }
+    }
+
+    static func level(_ pct: Double) -> Color {
+        pct >= 85 ? Color(red: 1.0, green: 0.36, blue: 0.36) : pct >= 60 ? Color(red: 1.0, green: 0.76, blue: 0.28) : Color(red: 0.45, green: 0.85, blue: 0.55)
+    }
+}
+
+private func ago(_ ms: Double?) -> String {
+    guard let ms, ms > 0 else { return "" }
+    let s = max(0, Date().timeIntervalSince1970 - ms / 1000)
+    if s < 60 { return "now" }
+    if s < 3600 { return "\(Int(s / 60))m ago" }
+    if s < 86400 { return "\(Int(s / 3600))h ago" }
+    return "\(Int(s / 86400))d ago"
+}
+
+private func resetText(_ ms: Double?) -> String {
+    guard let ms else { return "" }
+    let s = ms / 1000 - Date().timeIntervalSince1970
+    if s <= 0 { return "resets now" }
+    let h = Int(s / 3600), m = Int(s.truncatingRemainder(dividingBy: 3600) / 60)
+    if h >= 24 {
+        let f = DateFormatter()
+        f.dateFormat = "EEE HH:mm"
+        return "resets \(f.string(from: Date(timeIntervalSince1970: ms / 1000)))"
+    }
+    return h > 0 ? "resets in \(h)h \(m)m" : "resets in \(m)m"
+}
+
+private struct Meter: View {
+    let pct: Double
+    var height: CGFloat = 8
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.level(pct).gradient)
+                    .frame(width: max(height, g.size.width * min(1, max(0, pct / 100))))
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+// MARK: - Root
+
+struct ContentView: View {
+    @StateObject private var client = AILinkClient()
+    // Debug builds: "-tab tasks" / "-tab usage" opens that tab (for screenshots).
+    @State private var tab: String = {
+        let a = ProcessInfo.processInfo.arguments
+        if let i = a.firstIndex(of: "-tab"), i + 1 < a.count { return a[i + 1] }
+        return "sessions"
+    }()
+    @State private var showSettings = false
+
+    var body: some View {
+        TabView(selection: $tab) {
+            SessionsTab(client: client, showSettings: $showSettings)
+                .tabItem { Label("Sessions", systemImage: "square.grid.2x2.fill") }
+                .tag("sessions")
+            TasksTab(client: client, showSettings: $showSettings)
+                .tabItem { Label("Tasks", systemImage: "sparkles") }
+                .badge(client.status?.tasks.filter { $0.status == "running" }.count ?? 0)
+                .tag("tasks")
+            UsageTab(client: client, showSettings: $showSettings)
+                .tabItem { Label("Usage", systemImage: "gauge.with.dots.needle.67percent") }
+                .tag("usage")
+        }
+        .tint(Color(red: 0.95, green: 0.55, blue: 0.30))
+        .preferredColorScheme(.dark)
+        #if os(macOS)
+        .frame(minWidth: 560, minHeight: 560)
+        #endif
+        .sheet(isPresented: $showSettings) { SettingsSheet(client: client) }
+        .onOpenURL { client.pair(from: $0) }
+        .onAppear { client.startPolling() }
+        .onDisappear { client.stopPolling() }
+    }
+}
+
+/// Connection dot + machine name, and the settings button, shared by every tab.
+private struct ConnectionToolbar: ToolbarContent {
+    @ObservedObject var client: AILinkClient
+    @Binding var showSettings: Bool
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .automatic) {
+            HStack(spacing: 6) {
+                Circle().fill(client.isConnected ? Color.green : Color.red).frame(width: 8, height: 8)
+                    .shadow(color: (client.isConnected ? Color.green : Color.red).opacity(0.7), radius: 4)
+                Text(client.status?.machine ?? (client.lastError ?? "Offline"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        ToolbarItem(placement: .automatic) {
+            Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                .accessibilityLabel("Settings")
+        }
+    }
+}
+
+// MARK: - Sessions: one square per session
+
+private struct SessionsTab: View {
+    @ObservedObject var client: AILinkClient
+    @Binding var showSettings: Bool
+    @State private var inspected: PeerInfo?
+    @State private var assigning: PeerInfo?
+    @State private var renaming: PeerInfo?
+    @State private var renameText = ""
+
+    private let columns = [GridItem(.adaptive(minimum: 158), spacing: 12)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                let peers = client.status?.peers ?? []
+                if peers.isEmpty {
+                    EmptyHint(
+                        icon: client.isConnected ? "rectangle.dashed" : "wifi.exclamationmark",
+                        title: client.isConnected ? "No sessions yet" : "Not connected",
+                        text: client.isConnected ? "Open Claude, Codex or agy in tmux on your Mac, or start one here." : "Check Settings, and that cloud-agent.mjs runs on your Mac (Radar restarts it by itself).",
+                        action: client.isConnected ? nil : ("Open Settings", { showSettings = true })
+                    )
+                } else {
+                    summaryStrip(peers)
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(peers) { peer in
+                            SessionSquare(
+                                peer: peer,
+                                name: client.displayName(for: peer),
+                                onOpen: { inspected = peer },
+                                onAssign: { assigning = peer },
+                                onApprove: { Task { await client.nudge(id: peer.id, action: "enter") } }
+                            )
+                            .contextMenu {
+                                Button { assigning = peer } label: { Label("Assign task", systemImage: "sparkles") }
+                                Button { inspected = peer } label: { Label("Open chat", systemImage: "text.bubble") }
+                                Button {
+                                    renameText = client.displayName(for: peer)
+                                    renaming = peer
+                                } label: { Label("Rename", systemImage: "pencil") }
+                                Divider()
+                                Button("Send Enter") { Task { await client.nudge(id: peer.id, action: "enter") } }
+                                Button("Send Esc") { Task { await client.nudge(id: peer.id, action: "esc") } }
+                                Button("Send Ctrl-C", role: .destructive) { Task { await client.nudge(id: peer.id, action: "ctrl-c") } }
+                            }
+                        }
+                        NewSessionSquare(client: client)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+                }
+            }
+            .background(Theme.bg)
+            .refreshable { await client.fetchStatus() }
+            .navigationTitle("Sessions")
+            .toolbar { ConnectionToolbar(client: client, showSettings: $showSettings) }
+            .sheet(item: $inspected) { PaneViewerSheet(client: client, peer: $0) }
+            .sheet(item: $assigning) { AssignSheet(client: client, peer: $0) }
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $renameText)
+                Button("Save") {
+                    if let p = renaming { client.setCustomName(renameText, for: p.id) }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
+        }
+    }
+
+    private func summaryStrip(_ peers: [PeerInfo]) -> some View {
+        let waiting = peers.filter { $0.state == "waiting" }.count
+        let working = peers.filter { $0.state == "working" }.count
+        return HStack(spacing: 8) {
+            Chip(text: "\(peers.count) sessions", color: .white.opacity(0.7))
+            if working > 0 { Chip(text: "\(working) working", color: Theme.state("working").0) }
+            if waiting > 0 { Chip(text: "\(waiting) need you", color: Theme.state("waiting").0) }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct Chip: View {
+    let text: String
+    let color: Color
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+private struct SessionSquare: View {
+    let peer: PeerInfo
+    let name: String
+    let onOpen: () -> Void
+    let onAssign: () -> Void
+    let onApprove: () -> Void
+    @State private var pulse = false
+
+    var body: some View {
+        let (stateColor, stateLabel, stateIcon) = Theme.state(peer.state)
+        let tint = Theme.cli(peer.cli)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 8, height: 8)
+                Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: stateIcon).font(.caption2)
+                Text(stateLabel).font(.caption2.weight(.semibold))
+                if let n = peer.openTasks, n > 0 { Text("· \(n) task\(n == 1 ? "" : "s")").font(.caption2) }
+                Spacer(minLength: 0)
+                Text(peer.cli).font(.caption2.monospaced()).foregroundStyle(tint.opacity(0.9))
+            }
+            .foregroundStyle(stateColor)
+            .opacity(peer.state == "working" && pulse ? 0.55 : 1)
+
+            // Live preview of the session's screen.
+            Text(peer.tail?.isEmpty == false ? peer.tail! : (peer.watchdog?.snippet ?? "No preview"))
+                .font(.system(size: 8.5, design: .monospaced))
+                .foregroundStyle(Color.white.opacity(0.72))
+                .lineLimit(9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(8)
+                .background(Theme.screen, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+
+            if peer.state == "waiting" {
+                Button(action: onApprove) {
+                    Label("Approve", systemImage: "checkmark").font(.caption.weight(.bold)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(stateColor)
+                .controlSize(.small)
+            } else {
+                Button(action: onAssign) {
+                    Label("Assign task", systemImage: "sparkles").font(.caption.weight(.bold)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(tint)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .aspectRatio(0.82, contentMode: .fit)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(peer.state == "waiting" ? stateColor.opacity(0.8) : Theme.line, lineWidth: peer.state == "waiting" ? 1.5 : 1)
+        )
+        .shadow(color: (peer.state == "waiting" ? stateColor : tint).opacity(0.12), radius: 12, y: 4)
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .onTapGesture(perform: onOpen)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+}
+
+private struct NewSessionSquare: View {
+    @ObservedObject var client: AILinkClient
+    var body: some View {
+        Menu {
+            Button("New Claude") { Task { await client.spawn(cli: "claude") } }
+            Button("New Codex") { Task { await client.spawn(cli: "codex") } }
+            Button("New agy") { Task { await client.spawn(cli: "agy") } }
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: "plus").font(.title2.weight(.semibold))
+                Text("New session").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .aspectRatio(0.82, contentMode: .fit)
+            .background(RoundedRectangle(cornerRadius: 18).strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])).foregroundStyle(Color.white.opacity(0.18)))
+        }
+    }
+}
+
+private struct EmptyHint: View {
+    let icon: String
+    let title: String
+    let text: String
+    var action: (String, () -> Void)? = nil
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 300)
+            if let action { Button(action.0, action: action.1).buttonStyle(.bordered) }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 80)
+        .padding(.horizontal, 24)
+    }
+}
+
+/// Assign a task (or just send a message) to one session.
+private struct AssignSheet: View {
+    @ObservedObject var client: AILinkClient
+    let peer: PeerInfo
+    @State private var text = ""
+    @State private var asTask = true
+    @State private var sending = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Picker("", selection: $asTask) {
+                    Text("Task with result").tag(true)
+                    Text("Just type it").tag(false)
+                }
+                .pickerStyle(.segmented)
+                Text(asTask ? "It comes back in Tasks with a summary, files and a preview." : "Typed straight into the session, like at the keyboard.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .scrollContentBackground(.hidden)
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(minHeight: 160)
+                Spacer()
+            }
+            .padding(16)
+            .background(Theme.bg)
+            .navigationTitle(client.displayName(for: peer))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(asTask ? "Assign" : "Send") {
+                        sending = true
+                        Task {
+                            if asTask { await client.assignTask(text: text, to: peer.id) } else { await client.sendPrompt(to: peer.id, text: text, kind: "raw") }
+                            sending = false
+                            dismiss()
+                        }
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tasks: think of an idea, assign it, get the finished product back
+
+private struct TasksTab: View {
+    @ObservedObject var client: AILinkClient
+    @Binding var showSettings: Bool
+    @State private var idea = ""
+    @State private var target = "auto"
+    @State private var sending = false
+    @State private var opened: TaskInfo?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    composer
+                    let tasks = client.status?.tasks ?? []
+                    if tasks.isEmpty {
+                        EmptyHint(icon: "lightbulb", title: "No tasks yet", text: "Write an idea above. A session builds it and it comes back here, finished, with a preview.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Recent").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(tasks) { t in
+                                TaskRow(task: t).onTapGesture { opened = t }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(Theme.bg)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .refreshable { await client.fetchStatus() }
+            .navigationTitle("Tasks")
+            .toolbar { ConnectionToolbar(client: client, showSettings: $showSettings) }
+            .sheet(item: $opened) { t in TaskDetailSheet(client: client, taskId: t.id) }
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What should be made?").font(.title3.weight(.semibold))
+            ZStack(alignment: .topLeading) {
+                if idea.isEmpty {
+                    Text("e.g. A landing page for my bakery with a menu and a map")
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 16).padding(.vertical, 20)
+                }
+                TextEditor(text: $idea)
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .padding(12)
+                    .frame(minHeight: 120)
+            }
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(focused ? Color.white.opacity(0.25) : Theme.line))
+
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Who", selection: $target) {
+                        Label("Auto (least busy)", systemImage: "wand.and.stars").tag("auto")
+                        Label("New Claude session", systemImage: "plus.square").tag("new")
+                        ForEach(client.status?.peers ?? []) { p in
+                            Text("\(client.displayName(for: p)) · \(p.cli)").tag(p.id)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: target == "auto" ? "wand.and.stars" : target == "new" ? "plus.square" : "person.crop.square")
+                        Text(targetName).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(Color.white.opacity(0.06), in: Capsule())
+                }
+                Spacer()
+                Button {
+                    let text = idea
+                    sending = true
+                    focused = false
+                    Task {
+                        if await client.assignTask(text: text, to: target) != nil { idea = "" }
+                        sending = false
+                        await client.fetchStatus()
+                    }
+                } label: {
+                    Label(sending ? "Sending" : "Assign", systemImage: "paperplane.fill")
+                        .font(.callout.weight(.bold))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .clipShape(Capsule())
+                .disabled(idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending || !client.isConnected)
+            }
+            if let msg = client.lastDeliveryMessage {
+                Text(msg).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var targetName: String {
+        if target == "auto" { return "Auto" }
+        if target == "new" { return "New Claude" }
+        if let p = client.status?.peers.first(where: { $0.id == target }) { return client.displayName(for: p) }
+        return "Auto"
+    }
+}
+
+private struct TaskRow: View {
+    let task: TaskInfo
+    var body: some View {
+        let (color, icon) = statusLook(task.status)
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(color)
+                .frame(width: 32, height: 32)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.status == "done" && !(task.summary ?? "").isEmpty ? task.summary! : (task.text ?? task.id))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                if task.status == "done", let t = task.text { Text(t).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                HStack(spacing: 6) {
+                    Text(task.toName ?? "").foregroundStyle(.secondary)
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(ago(task.doneAt ?? task.at)).foregroundStyle(.secondary)
+                    if task.hasPreview == true { Image(systemName: "photo").foregroundStyle(.secondary) }
+                    if let n = task.files?.count, n > 0 { Text("\(n) file\(n == 1 ? "" : "s")").foregroundStyle(.secondary) }
+                }
+                .font(.caption2)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).padding(.top, 8)
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private func statusLook(_ s: String?) -> (Color, String) {
+    switch s {
+    case "done": return (Color(red: 0.45, green: 0.85, blue: 0.55), "checkmark.seal.fill")
+    case "running": return (Color(red: 1.0, green: 0.76, blue: 0.28), "hourglass")
+    default: return (Color(red: 1.0, green: 0.36, blue: 0.36), "exclamationmark.triangle.fill")
+    }
+}
+
+private struct TaskDetailSheet: View {
+    @ObservedObject var client: AILinkClient
+    let taskId: String
+    @State private var preview: Data?
+    @State private var celebrate = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var task: TaskInfo? { client.status?.tasks.first { $0.id == taskId } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if let t = task {
+                    VStack(alignment: .leading, spacing: 24) {
+                        header(t)
+                        if t.status == "done" {
+                            if let preview, let img = platformImage(preview) {
+                                img.resizable().scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
+                                    .scaleEffect(celebrate ? 1 : 0.96)
+                                    .opacity(celebrate ? 1 : 0)
+                                    .onAppear { withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) { celebrate = true } }
+                            } else if t.hasPreview == true {
+                                ProgressView("Loading preview…").frame(maxWidth: .infinity).padding(32)
+                            }
+                            if let urls = t.urls, !urls.isEmpty {
+                                section("Links") {
+                                    ForEach(urls, id: \.self) { u in
+                                        if let url = URL(string: u) {
+                                            Link(destination: url) { Label(u, systemImage: "link").lineLimit(1).font(.callout) }
+                                        }
+                                    }
+                                }
+                            }
+                            if let files = t.files, !files.isEmpty {
+                                section("Files on your Mac") {
+                                    ForEach(files, id: \.self) { f in
+                                        Label((f as NSString).lastPathComponent, systemImage: "doc")
+                                            .font(.callout)
+                                        Text(f).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                                    }
+                                }
+                            }
+                            if let notes = t.notes, !notes.isEmpty {
+                                section("Notes") { Text(notes).font(.callout).foregroundStyle(.secondary) }
+                            }
+                        }
+                        section("The idea") { Text(t.text ?? "").font(.callout) }
+                        if let tail = t.tail, !tail.isEmpty {
+                            section("Last screen") {
+                                Text(tail).font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Color.white.opacity(0.75))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(Theme.screen, in: RoundedRectangle(cornerRadius: 12))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(16)
+                } else {
+                    EmptyHint(icon: "questionmark.square.dashed", title: "Task not found", text: "It may have scrolled off the list.")
+                }
+            }
+            .background(Theme.bg)
+            .navigationTitle("Task")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
+            .task {
+                // The Mac sends the picture a few seconds after the task finishes: keep asking until it is here.
+                while !Task.isCancelled, preview == nil {
+                    if task?.hasPreview == true { preview = await client.fetchPreview(taskId: taskId) }
+                    if preview != nil { break }
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+        }
+    }
+
+    private func header(_ t: TaskInfo) -> some View {
+        let (color, icon) = statusLook(t.status)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(t.status == "done" ? "Finished" : t.status == "running" ? "In progress" : "Did not finish", systemImage: icon)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(color)
+            Text(t.status == "done" && !(t.summary ?? "").isEmpty ? t.summary! : (t.text ?? ""))
+                .font(.title3.weight(.semibold))
+            Text("\(t.toName ?? "") · \(ago(t.doneAt ?? t.at))").font(.caption).foregroundStyle(.secondary)
+            if t.status == "running" { ProgressView().progressViewStyle(.linear).tint(color) }
+        }
+    }
+
+    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+            content()
+        }
+    }
+}
+
+private func platformImage(_ data: Data) -> Image? {
+    #if os(iOS)
+    guard let ui = UIImage(data: data) else { return nil }
+    return Image(uiImage: ui)
+    #else
+    guard let ns = NSImage(data: data) else { return nil }
+    return Image(nsImage: ns)
+    #endif
+}
+
+// MARK: - Usage
+
+private struct UsageTab: View {
+    @ObservedObject var client: AILinkClient
+    @Binding var showSettings: Bool
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if let u = client.status?.usage, !(u.limits.isEmpty && u.sessions.isEmpty) {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if !u.limits.isEmpty {
+                            VStack(spacing: 12) {
+                                ForEach(u.limits) { l in limitCard(l) }
+                            }
+                        }
+                        if !u.sessions.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("Sessions").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                                    Spacer()
+                                    let cost = u.sessions.compactMap { $0.costUsd }.reduce(0, +)
+                                    if cost > 0 { Text(String(format: "$%.2f", cost)).font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.level(0)) }
+                                }
+                                ForEach(u.sessions) { s in sessionRow(s) }
+                            }
+                        }
+                        Text("Updated \(ago(u.updatedAt))").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                    }
+                    .padding(16)
+                } else {
+                    EmptyHint(icon: "gauge.with.dots.needle.0percent", title: "No usage yet", text: "Usage appears once a Claude session on your Mac has refreshed (it updates after each reply).")
+                }
+            }
+            .background(Theme.bg)
+            .refreshable { await client.fetchStatus() }
+            .navigationTitle("Usage")
+            .toolbar { ConnectionToolbar(client: client, showSettings: $showSettings) }
+        }
+    }
+
+    private func limitCard(_ l: UsageLimit) -> some View {
+        let title = ["five_hour": "5-hour limit", "seven_day": "Weekly limit", "spend_limit": "Spend limit"][l.kind] ?? l.kind
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(Int(l.percentUsed.rounded()))%")
+                    .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Theme.level(l.percentUsed))
+            }
+            Meter(pct: l.percentUsed, height: 10)
+            Text(resetText(l.resetsAt)).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.line))
+    }
+
+    private func sessionRow(_ s: UsageSession) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(s.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer()
+                if let c = s.costUsd { Text(String(format: "$%.2f", c)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            HStack(spacing: 8) {
+                Meter(pct: s.ctxPct, height: 6)
+                Text("\(Int(s.ctxPct))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
+            }
+            Text("\(s.model)\(s.effort.isEmpty ? "" : " · \(s.effort)") · context \(human(s.ctxUsed)) of \(human(s.ctxLimit))")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func human(_ n: Double) -> String {
+        n >= 1_000_000 ? String(format: "%.1fM", n / 1_000_000) : n >= 1000 ? String(format: "%.0fk", n / 1000) : "\(Int(n))"
     }
 }
 

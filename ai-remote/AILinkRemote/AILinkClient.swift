@@ -72,11 +72,17 @@ final class AILinkClient: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-mock") {
             func w(_ st: String, _ r: String, _ sn: String?) -> WatchdogStatus { WatchdogStatus(state: st, reason: r, since: nil, snippet: sn) }
-            status = StatusResponse(machine: "Pauls-MacBook-Pro", mid: "m", httpPort: 47812, peers: [
-                PeerInfo(id: "1", name: "ai-link-9f2c", cli: "claude", cwd: "/Users/pauldenchat/Desktop/Projects/ai-link/ai-remote", remote: false, machine: "mac", pane: "%3", isHost: true, seen: 0, watchdog: w("ok", "", "Edit ContentView.swift\n  ✓ Build succeeded")),
-                PeerInfo(id: "2", name: "agy-worker", cli: "agy", cwd: "/Users/pauldenchat/Projects/retro-pi-zero", remote: false, machine: "mac", pane: "%5", isHost: false, seen: 0, watchdog: w("stuck", "Waiting for approval for 4 min", "Allow this command? (y/n)")),
-                PeerInfo(id: "3", name: "codex-2", cli: "codex", cwd: "", remote: true, machine: "Studio-iMac", pane: "", isHost: false, seen: 0, watchdog: w("rate_limited", "Rate limit hit", nil)),
-            ], tasks: [], updatedAt: 0)
+            var p1 = PeerInfo(id: "1", name: "ai-link-9f2c", cli: "claude", cwd: "/Users/me/Projects/ai-link/ai-remote", remote: false, machine: "mac", pane: "%3", isHost: true, seen: 0, watchdog: w("ok", "", nil))
+            p1.state = "working"; p1.tail = "⏺ Edit ContentView.swift\n  ⎿ Added 42 lines\n⏺ Bash xcodebuild -scheme AILinkRemote\n  ⎿ ** BUILD SUCCEEDED **\n✻ Compiling… (12s · esc to interrupt)"
+            var p2 = PeerInfo(id: "2", name: "agy-worker", cli: "agy", cwd: "/Users/me/Projects/retro-pi-zero", remote: false, machine: "mac", pane: "%5", isHost: false, seen: 0, watchdog: w("ok", "", nil))
+            p2.state = "waiting"; p2.tail = "Run: npm install three\nAllow this command? (y/n)"
+            var p3 = PeerInfo(id: "3", name: "codex-2", cli: "codex", cwd: "/Users/me/site", remote: false, machine: "mac", pane: "%7", isHost: false, seen: 0, watchdog: w("ok", "", nil))
+            p3.state = "idle"; p3.tail = "› Ready for the next task"
+            let now = Date().timeIntervalSince1970 * 1000
+            status = StatusResponse(machine: "Pauls-MacBook-Pro", mid: "m", httpPort: 47812, peers: [p1, p2, p3], tasks: [
+                TaskInfo(id: "t1", text: "Make a landing page for the bakery", toName: "codex-2", status: "done", at: now - 900_000, doneAt: now - 120_000, summary: "Built a one-page bakery site with menu and map.", files: ["/Users/me/site/index.html"], urls: ["https://example.com"], notes: "", tail: "Done.", hasPreview: false),
+                TaskInfo(id: "t2", text: "Write tests for the parser", toName: "ai-link-9f2c", status: "running", at: now - 60_000),
+            ], updatedAt: 0, usage: UsageInfo(limits: [UsageLimit(kind: "five_hour", percentUsed: 34, resetsAt: now + 7_200_000), UsageLimit(kind: "seven_day", percentUsed: 58, resetsAt: now + 200_000_000)], sessions: [UsageSession(id: "1", name: "ai-link-9f2c", model: "Opus 5.5", effort: "high", ctxPct: 22, ctxUsed: 220_000, ctxLimit: 1_000_000, costUsd: 3.2, at: now)], updatedAt: now))
             isConnected = true
             return
         }
@@ -151,6 +157,42 @@ final class AILinkClient: ObservableObject {
             await fetchStatus()
         } catch {
             lastDeliveryMessage = "Error: \(error.localizedDescription)"
+        }
+    }
+
+    /// Tasks tab: hands an idea to a session ("auto" = least busy, "new" = a fresh session). Returns the task id.
+    @discardableResult
+    func assignTask(text: String, to target: String, cli: String = "claude") async -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let payload = TaskPayload(to: target, text: trimmed, cli: cli)
+            let req = try makeRequest(path: "/api/task", method: "POST", body: try JSONEncoder().encode(payload))
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                lastDeliveryMessage = "Assign failed (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0))"
+                return nil
+            }
+            let created = try JSONDecoder().decode(TaskCreated.self, from: data)
+            lastDeliveryMessage = "Task assigned"
+            return created.id
+        } catch {
+            lastDeliveryMessage = "Assign error: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// The finished task's picture (JPEG bytes), or nil while the Mac has not sent it yet.
+    func fetchPreview(taskId: String) async -> Data? {
+        do {
+            let req = try makeRequest(path: "/api/preview/\(taskId)")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let decoded = try JSONDecoder().decode(PreviewResponse.self, from: data)
+            guard let comma = decoded.data.firstIndex(of: ",") else { return nil }
+            return Data(base64Encoded: String(decoded.data[decoded.data.index(after: comma)...]))
+        } catch {
+            return nil
         }
     }
 

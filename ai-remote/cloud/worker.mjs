@@ -45,9 +45,9 @@ export class Hub {
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
 
     if (p === '/agent/sync' && req.method === 'POST') {
-      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers: body.peers || [], tasks: [] }
+      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers: body.peers || [], tasks: Array.isArray(body.tasks) ? body.tasks : [], usage: body.usage || null }
       this.updatedAt = now
-      for (const [id, output] of Object.entries(body.panes || {})) this.panes.set(id, { output: String(output).slice(-20000), at: now })
+      for (const [id, output] of Object.entries(body.panes || {})) this.panes.set(id, { output: id.endsWith('-preview') ? String(output).slice(0, 300000) : String(output).slice(-20000), at: now })
       const cmds = this.queue
       this.queue = []
       const watch = [...this.watch].filter(([, until]) => until > now).map(([id]) => id)
@@ -65,6 +65,22 @@ export class Hub {
       if (!text) return J({ error: 'empty' }, 400)
       this.enqueue({ type: 'prompt', to: String(body.to || 'all'), text, kind: String(body.kind || 'raw') })
       return J({ ok: true, delivered: [{ id: String(body.to || 'all'), name: 'queued', via: 'cloud' }] })
+    }
+
+    // Tasks tab: an idea for one session ("auto" picks the least busy, "new" opens a fresh one); the Mac reports back in status.tasks.
+    if (p === '/api/task' && req.method === 'POST') {
+      const text = String(body.text || '').slice(0, 6000)
+      if (!text.trim()) return J({ error: 'empty' }, 400)
+      const tid = `t${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`
+      this.enqueue({ type: 'task', tid, text, to: String(body.to || 'auto'), cli: String(body.cli || 'claude') })
+      return J({ ok: true, id: tid })
+    }
+
+    // A finished task's picture, pushed by the Mac.
+    let pm = p.match(/^\/api\/preview\/([\w-]+)$/)
+    if (pm) {
+      const item = this.panes.get(`task-${pm[1]}-preview`)
+      return item ? J({ id: pm[1], data: item.output }) : J({ error: 'no preview yet' }, 404)
     }
 
     let m = p.match(/^\/api\/nudge\/([\w-]+)$/)
