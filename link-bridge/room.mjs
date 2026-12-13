@@ -25,6 +25,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { strWidth, cutCells } from './width.mjs'
+import { notifyRoom } from './notify.mjs'
 
 const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 export const ROOMS = path.join(LINK_HOME, 'rooms')
@@ -358,7 +359,7 @@ export async function typeInto(pane, line, { tmux = run, wait = sleep } = {}) {
 }
 
 // ---------- meeting ----------
-export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles = ROLES, outDir = process.cwd(), onChange = () => {}, stopped = () => false, ending = () => false, onStart = () => {}, idleTurns = IDLE_TURNS }) {
+export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles = ROLES, outDir = process.cwd(), onChange = () => {}, stopped = () => false, ending = () => false, onStart = () => {}, idleTurns = IDLE_TURNS, notify = notifyRoom, roomPane = process.env.TMUX_PANE || '' }) {
   mode = modeOf(mode)
   const id = `r${Date.now().toString(36).slice(-5)}`
   const dir = path.join(ROOMS, id)
@@ -382,19 +383,31 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   save()
   onStart(st)
   const said = name => parseTranscript(fs.readFileSync(file, 'utf8')).filter(x => x.who === name).length
+  const ping = info => { try { notify({ label: MODES[mode].label, result: MODES[mode].result, pane: roomPane, ...info }) } catch {} }
+  // "answered you": the first AI line after each new human line (the meeting's opening line counts as already seen).
+  const humans = () => parseTranscript(fs.readFileSync(file, 'utf8')).filter(x => x.who === HUMAN).length
+  let heard = humans()
+  const checkReply = h => {
+    const all = parseTranscript(fs.readFileSync(file, 'utf8'))
+    const lastLine = all[all.length - 1]
+    if (h > heard && lastLine && lastLine.who !== HUMAN && !/^\(no answer/.test(lastLine.text)) {
+      heard = h
+      ping({ event: 'reply', name: lastLine.who, cli: (members.find(x => x.name === lastLine.who) || {}).cli, text: lastLine.text })
+    }
+  }
   const over = () => stopped() || ending()
   for (let i = 0; (endless || i < order.length) && !over(); i++) {
     const m = order[i % order.length]
     if (endless) {
       // Too many AI turns without the human: wait for them.
-      while (aiStreak(parseTranscript(fs.readFileSync(file, 'utf8'))) >= idleTurns && !over()) { if (st.status !== 'paused') { st.status = 'paused'; save() } await sleep(700); save() }
+      while (aiStreak(parseTranscript(fs.readFileSync(file, 'utf8'))) >= idleTurns && !over()) { if (st.status !== 'paused') { st.status = 'paused'; save(); ping({ event: 'paused', cli: members[0]?.cli }) } await sleep(700); save() }
       if (over()) break
       if (st.status === 'paused') st.status = 'talking'
     }
     st.turn = i + 1
     st.speaking = m.name
     save()
-    const before = said(m.name)
+    const before = said(m.name), humansBefore = humans()
     const round = endless ? i + 1 : Math.floor(i / members.length) + 1
     await typeInto(m.pane, turnPrompt({ id, topic, name: m.name, file, round, rounds, others: members.filter(o => o !== m).map(o => o.name), mode, side: sideOf(members, m.name), outDir, role: mode === 'review' ? roleOf(members, m.name, roles) : '' }))
     const end = Date.now() + (mode === 'work' && round > 1 ? WORK_TURN_MS : TURN_MS)
@@ -402,6 +415,7 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
     if (!over() && said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
     st.speaking = ''
     save()
+    checkReply(humansBefore)
   }
   if (stopped()) { st.status = 'stopped'; save(); return st }
   const chair = chairOf(members, mode)
@@ -417,6 +431,7 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   if (mode === 'review' && fs.existsSync(plan)) st.decision = decisionOf(fs.readFileSync(plan, 'utf8')) || 'UNCLEAR'
   if (fs.existsSync(plan)) st.summary = summaryOf(mode, fs.readFileSync(plan, 'utf8'))
   save()
+  if (st.status === 'done') ping({ event: 'done', cli: chair.cli, file: plan, text: `${st.decision ? `${st.decision}: ` : ''}${(st.summary || '').replace(/^Decision: [A-Z-]+\n?/, '')}` })
   return st
 }
 
@@ -527,10 +542,6 @@ async function main() {
   last = st
   draw()
   if (stop) bye()
-  if (st.status === 'done' && process.platform === 'darwin') {
-    const note = `${st.decision ? `${st.decision}: ` : ''}${MODES[mode].result} written: ${path.basename(st.plan)}`
-    run('osascript', ['-e', `display notification ${JSON.stringify(note)} with title "Room" sound name "Glass"`])
-  }
 }
 
 const S_TITLE = process.env.TMUX_PANE || ''

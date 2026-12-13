@@ -46,9 +46,34 @@ export function terminalNotifierArgs(n) {
   return a
 }
 
-export function notifyCrew(info, { exec = execFile, notifier = NOTIFIER } = {}) {
+// Room notifications: an AI answered you, a meeting paused for you, or the minutes / result file is ready.
+// A click jumps to the room pane. ROOM_NOTIFY=0 turns them off.
+export function buildRoomNotification({ event, label = 'Room', result = 'result', name = '', cli = '', text = '', pane = '', file = '' }) {
+  const face = mascotFor(cli).art[1].trim()
+  const short = s => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > 180 ? t.slice(0, 179) + '…' : t }
+  const n = event === 'reply' ? { title: `${face} ${name} answered you`, message: short(text) || '(empty)' }
+    : event === 'paused' ? { title: `${face} Meeting paused`, message: 'The AIs are waiting for you: say something to keep going' }
+    : { title: `${face} ${result[0].toUpperCase()}${result.slice(1)} ready`, message: short(text) || path.basename(file || '') || 'Done' }
+  return {
+    ...n,
+    subtitle: ['Room', label, file ? path.basename(file) : ''].filter(Boolean).join(' · '),
+    image: mascotImage(cli),
+    group: `ai-link-room-${event}`,
+    jump: pane ? `${shq(TMUX)} select-window -t ${shq(pane)} ; ${shq(TMUX)} select-pane -t ${shq(pane)}` : '',
+  }
+}
+
+export function notifyRoom(info, opts = {}) {
+  if (process.env.ROOM_NOTIFY === '0' || process.platform !== 'darwin') return null
+  return send(buildRoomNotification(info), opts)
+}
+
+export function notifyCrew(info, opts = {}) {
   if (process.env.RADAR_NOTIFY === '0' || process.platform !== 'darwin') return null
-  const n = buildNotification(info)
+  return send(buildNotification(info), opts)
+}
+
+function send(n, { exec = execFile, notifier = NOTIFIER } = {}) {
   const plain = () => exec('osascript', ['-e', appleScriptFor(n)], () => {})
   // terminal-notifier exits non-zero until it is allowed in System Settings > Notifications: fall back to the text mascot.
   if (notifier) exec(notifier, terminalNotifierArgs(n), err => { if (err) plain() })
