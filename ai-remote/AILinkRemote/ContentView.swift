@@ -300,11 +300,30 @@ private struct SessionSquare: View {
 
 private struct NewSessionSquare: View {
     @ObservedObject var client: AILinkClient
+
+    /// The accounts the Mac knows for a CLI (main first), from the Usage data.
+    private func accountsFor(_ cli: String) -> [String] {
+        let names = (client.status?.usage?.accounts ?? []).filter { $0.cli == cli }.map(\.account)
+        return ["main"] + names.filter { $0 != "main" }.sorted()
+    }
     var body: some View {
         Menu {
-            Button("New Claude") { Task { await client.spawn(cli: "claude") } }
-            Button("New Codex") { Task { await client.spawn(cli: "codex") } }
-            Button("New agy") { Task { await client.spawn(cli: "agy") } }
+            // One entry per CLI; a CLI with several sign-ins on the Mac gets a submenu to pick the account.
+            ForEach(["claude", "codex", "agy"], id: \.self) { cli in
+                let title = "New \(cli == "agy" ? "agy" : cli.capitalized)"
+                let accounts = accountsFor(cli)
+                if accounts.count > 1 {
+                    Menu(title) {
+                        ForEach(accounts, id: \.self) { acc in
+                            Button(acc == "main" ? "Main account" : "Account \(acc)") {
+                                Task { await client.spawn(cli: acc == "main" ? cli : "\(cli):\(acc)") }
+                            }
+                        }
+                    }
+                } else {
+                    Button(title) { Task { await client.spawn(cli: cli) } }
+                }
+            }
         } label: {
             VStack(spacing: 8) {
                 Image(systemName: "plus").font(.title2.weight(.semibold))

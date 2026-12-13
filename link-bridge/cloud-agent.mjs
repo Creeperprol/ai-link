@@ -50,10 +50,29 @@ const withLive = async peers => {
   return peers
 }
 
-// A brand-new Claude session in tmux for a task: returns its peer once it has joined link (or null).
+// The phone asks for "agy" or "agy:2" (CLI and ai-account; the relay passes the string through unchanged).
+export const parseSpawn = v => {
+  const [cli, account = ''] = String(v || 'claude').split(':')
+  return CLIS[cli] ? { cli, account: /^[\w@.-]{1,20}$/.test(account) && account !== 'main' ? account : '' } : null
+}
+// The shell command for a new session in tmux. An interactive zsh runs the user's claude / codex / agy functions
+// (~/.zshrc), which pick the account ("agy 2"), trust the folder and pass the usual flags. Codex gets its tmux pane
+// for link the same way the grid does.
+export const sessionCommand = ({ cli, account }) => {
+  const extra = cli === 'codex' ? ` -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""` : ''
+  return `zsh -ic 'LINK_CLI=${cli} ${CLIS[cli]}${account ? ` ${account}` : ''}${extra}'`
+}
+// Open it in the tmux session "main" (the one with Radar) when there is one, else in any session.
+const openInTmux = async spec => {
+  const sessions = String(await run('tmux', ['list-sessions', '-F', '#{session_name}']) || '').split('\n').filter(Boolean)
+  const target = sessions.includes('main') ? ['-t', 'main:'] : []
+  return ((await run('tmux', ['new-window', '-d', ...target, '-P', '-F', '#{pane_id}', '-c', os.homedir(), sessionCommand(spec)])) || '').trim()
+}
+
+// A brand-new session in tmux for a task: returns its peer once it has joined link (or null).
 const newSession = async (cli = 'claude') => {
-  const bin = CLIS[cli] || 'claude'
-  const pane = ((await run('tmux', ['new-window', '-d', '-P', '-F', '#{pane_id}', '-c', os.homedir(), `LINK_CLI=${cli} ${bin}`])) || '').trim()
+  const spec = parseSpawn(cli) || { cli: 'claude', account: '' }
+  const pane = await openInTmux(spec)
   if (!pane) return null
   for (let i = 0; i < 40; i++) {
     await sleep(1500)
@@ -162,8 +181,9 @@ const handle = async (cmd, peers) => {
     // Not awaited: opening a new session can take a minute, and the sync loop must keep the phone online.
     startTask(cmd, peers).catch(e => console.error(`link cloud-agent: task ${cmd.tid}: ${e.message}`))
   } else if (cmd.type === 'spawn') {
-    const bin = CLIS[cmd.cli]
-    if (bin) await run('osascript', ['-e', `tell application "Terminal" to do script "cd ~ && ${bin}"`, '-e', 'tell application "Terminal" to activate'])
+    // A new session from the phone opens in tmux (not a loose Terminal tab), on the account picked there.
+    const spec = parseSpawn(cmd.cli)
+    if (spec) await openInTmux(spec)
   }
 }
 
