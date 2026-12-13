@@ -14,9 +14,10 @@
 //  - USAGE: Claude 5-hour / weekly / spend limits with reset times, each session's context and cost
 //    (from ~/.ai-link/usage/*.json, written by the statusline script on every refresh).
 //  - MAC: CPU, memory, free disk and battery as small bars, plus relay ping.
-//  - FOCUS: a 25-minute timer (f starts / stops it).
+//  - ROOM: the meeting room (room.mjs): human discussion, AI debate, AI work or review (go/no-go); the latest meeting, who talks now and
+//    the file it wrote (m opens a room as the bottom half of this sidebar).
 //  - CONTROL: the tmux control panel as click buttons (add pane, split, zoom, resize, kill) on the pane you last used.
-// Keys: y approve the first session that NEEDS YOU, n new Claude window, f focus timer, r restart phone agent, q quit.
+// Keys: y approve the first session that NEEDS YOU, n new Claude window, m meeting room, r restart phone agent, q quit.
 // Mouse: click a CREW row to jump to it.
 import { execFile, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -25,12 +26,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmuxControlAction, focusedPaneFrom } from './picker.mjs'
+import { latestRoom, MODES, modeOf } from './room.mjs'
+import { fitCells, strWidth } from './width.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
-const FOCUS_MS = 25 * 60 * 1000
 const TICK_MS = 1500
 const HEAL_GAP_MS = 60 * 1000
+// RADAR_PASSIVE=1: a view-only Radar for extra tmux sessions. It shows everything but never starts the phone agent
+// or lan.mjs, so only the Radar in session "main" keeps them alive and two Radars never fight.
+const PASSIVE = process.env.RADAR_PASSIVE === '1'
 const WIN = process.platform === 'win32'
 
 // ---------- pure helpers (tested) ----------
@@ -82,19 +87,8 @@ export const fmtClock = ms => {
 
 // Visible width aware cut/pad (ignores ANSI codes).
 const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '')
-export const fit = (s, w) => {
-  const plain = strip(s)
-  if (plain.length <= w) return s + ' '.repeat(w - plain.length)
-  let out = '', seen = 0
-  for (const part of s.split(/(\x1b\[[0-9;]*m)/)) {
-    if (part.startsWith('\x1b[')) { out += part; continue }
-    const room = w - 1 - seen
-    if (room <= 0) continue
-    out += part.slice(0, room)
-    seen += Math.min(part.length, room)
-  }
-  return out + '…\x1b[0m'
-}
+// Emoji and CJK count as two cells (width.mjs), so a line never spills into the next row.
+export const fit = (s, w) => fitCells(s, w)
 
 // ---------- shell ----------
 const run = (cmd, args, timeout = 4000) => new Promise(r => execFile(cmd, args, { timeout }, (e, out) => r(e ? '' : String(out))))
@@ -109,10 +103,13 @@ const S = {
   cpu: 0, mem: 0, disk: null, batt: null,
   lan: { key: false, running: false, healedAt: 0, machines: [] },
   relay: { cfg: null, agent: false, http: 0, ms: 0, healedAt: 0, note: '' },
-  focusEnd: 0,
+  room: null,
   tasks: [],
   git: null,
   usage: [],
+  codex: null, // Codex account limits from its newest session file
+  agy: null, // agy quota groups from `agy usage --json`
+  scroll: 0, scrollMax: 0,
   top: '', uptime: '',
   flash: '',
   lastCpu: os.cpus(),
@@ -189,6 +186,72 @@ async function sampleSlow() {
   S.batt = parseBattery(batt)
 }
 
+// ---------- Codex and agy usage ----------
+// Codex writes its account limits into every session file ("rate_limits": primary/secondary windows).
+export const windowName = min => (!min ? '' : min <= 300 ? '5h' : min <= 1440 ? 'day' : min <= 10080 ? 'week' : 'month')
+export function parseCodexLimits(text) {
+  const lines = String(text || '').split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"rate_limits"')) continue
+    try {
+      const find = o => (o && typeof o === 'object' ? (o.rate_limits || Object.values(o).map(find).find(Boolean)) : null)
+      const rl = find(JSON.parse(lines[i]))
+      if (!rl) continue
+      const win = w => (w && w.used_percent != null ? { name: windowName(w.window_minutes), pct: Number(w.used_percent), resetsAt: w.resets_at || null } : null)
+      return { plan: rl.plan_type || '', limits: [win(rl.primary), win(rl.secondary)].filter(Boolean) }
+    } catch {}
+  }
+  return null
+}
+export function newestCodexSession(home = path.join(os.homedir(), '.codex')) {
+  const kids = d => { try { return fs.readdirSync(d).sort().reverse() } catch { return [] } }
+  const root = path.join(home, 'sessions')
+  let best = null
+  // Newest day folders first (sessions/YYYY/MM/DD); stop once a day had files.
+  for (const y of kids(root)) for (const m of kids(path.join(root, y))) for (const d of kids(path.join(root, y, m))) {
+    const dir = path.join(root, y, m, d)
+    for (const f of kids(dir)) {
+      if (!f.endsWith('.jsonl')) continue
+      const t = fs.statSync(path.join(dir, f)).mtimeMs
+      if (!best || t > best.t) best = { file: path.join(dir, f), t }
+    }
+    if (best) return best.file
+  }
+  return null
+}
+export function readCodexUsage(home) {
+  const f = newestCodexSession(home)
+  if (!f) return null
+  try {
+    const size = fs.statSync(f).size, len = Math.min(size, 400000)
+    const fd = fs.openSync(f, 'r'), buf = Buffer.alloc(len)
+    fs.readSync(fd, buf, 0, len, size - len)
+    fs.closeSync(fd)
+    const u = parseCodexLimits(buf.toString('utf8'))
+    return u && { ...u, at: fs.statSync(f).mtimeMs }
+  } catch { return null }
+}
+// `agy usage --json`: groups of models, each with weekly and 5-hour buckets (remaining_fraction, reset_time).
+export function parseAgyUsage(text) {
+  try {
+    const j = JSON.parse(text)
+    const groups = j?.command?.data?.groups || []
+    const short = n => (/gemini/i.test(n) ? 'gemini' : /claude|gpt/i.test(n) ? 'clau/gpt' : String(n).toLowerCase().slice(0, 8))
+    const out = []
+    for (const g of groups) for (const b of g.buckets || []) {
+      if (b.disabled || typeof b.remaining_fraction !== 'number') continue // switched-off bucket
+      out.push({ group: short(g.name), name: b.window === 'weekly' ? 'week' : /5h|five/i.test(`${b.id} ${b.window}`) ? '5h' : String(b.window || ''), pct: Math.round((1 - b.remaining_fraction) * 100), resetsAt: b.reset_time || null })
+    }
+    return out
+  } catch { return null }
+}
+async function sampleAiUsage() {
+  S.codex = readCodexUsage()
+  const out = await run('agy', ['usage', '--json'], 20000)
+  const u = parseAgyUsage(out)
+  if (u) S.agy = { limits: u, at: Date.now() }
+}
+
 async function checkRelay({ heal = true, force = false } = {}) {
   const R = S.relay
   try {
@@ -198,7 +261,7 @@ async function checkRelay({ heal = true, force = false } = {}) {
     return
   }
   R.agent = await running('cloud-agent.mjs')
-  if ((!R.agent && heal && Date.now() - R.healedAt > HEAL_GAP_MS) || force) {
+  if ((!R.agent && heal && !PASSIVE && Date.now() - R.healedAt > HEAL_GAP_MS) || force) {
     if (force) await (WIN ? run('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*cloud-agent.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]) : run('pkill', ['-f', 'cloud-agent.mjs']))
     startScript('cloud-agent.mjs', 'cloud-agent.log')
     R.healedAt = Date.now()
@@ -298,7 +361,7 @@ async function checkLan() {
   L.key = fs.existsSync(path.join(LINK_HOME, 'lan.key'))
   if (!L.key) return
   L.running = await running('lan.mjs')
-  if (!L.running && Date.now() - L.healedAt > HEAL_GAP_MS) {
+  if (!PASSIVE && !L.running && Date.now() - L.healedAt > HEAL_GAP_MS) {
     startScript('lan.mjs', 'lan.log')
     L.healedAt = Date.now()
     L.running = true
@@ -398,6 +461,7 @@ export function render(st, cols, rows, now = Date.now()) {
   else {
     // Account limits are the same for every session: take the freshest.
     const lim = usage.find(u => u.rateLimits && Object.keys(u.rateLimits).length)?.rateLimits || {}
+    if (Object.keys(lim).length) L.push(` ${C.b}claude${C.r}`)
     for (const [k, name] of [['five_hour', '5h'], ['seven_day', 'week'], ['spend_limit', 'spend']]) {
       const v = lim[k]
       if (!v || v.pct == null) continue
@@ -414,6 +478,19 @@ export function render(st, cols, rows, now = Date.now()) {
     }
     for (const u of usage.slice(4)) if (typeof u.costUsd === 'number') cost += u.costUsd
     if (cost) L.push(` ${C.dim}cost (live sessions)${C.r} ${C.g}$${cost.toFixed(2)}${C.r}`)
+  }
+  const limRow = (name, pct, resetsAt) => {
+    const f = Math.min(1, Math.max(0, pct / 100))
+    L.push(` ${name.padEnd(9)}${tone(f)}${bar(f, Math.max(4, W - 17))}${C.r} ${`${Math.round(pct)}%`.padStart(4)}`)
+    if (resetsAt) L.push(`          ${C.dim}resets ${resetIn(resetsAt, now)}${C.r}`)
+  }
+  if (st.codex?.limits?.length) {
+    L.push(` ${C.b}codex${C.r} ${C.dim}${st.codex.plan || ''}${st.codex.at ? ` · seen ${ago(now - st.codex.at)}` : ''}${C.r}`)
+    for (const l of st.codex.limits) limRow(l.name, l.pct, l.resetsAt)
+  }
+  if (st.agy?.limits?.length) {
+    L.push(` ${C.b}agy${C.r} ${C.dim}used${C.r}`)
+    for (const l of st.agy.limits) limRow(l.name === 'week' ? l.group : `${l.group.slice(0, 5)} ${l.name}`, l.pct, l.resetsAt)
   }
   L.push('')
 
@@ -471,22 +548,44 @@ export function render(st, cols, rows, now = Date.now()) {
   if (st.top) L.push(` ${C.dim}top${C.r}  ${st.top}`)
   L.push('')
 
-  head('FOCUS')
-  if (st.focusEnd > now) {
-    const left = st.focusEnd - now
-    L.push(` ${C.c}${C.b}${fmtClock(left)}${C.r} ${C.dim}left${C.r}`)
-    L.push(` ${C.c}${bar(1 - left / FOCUS_MS, W - 2)}${C.r}`)
-  } else L.push(`${C.dim} press f for 25 min${C.r}`)
+  head('ROOM')
+  const rm = st.room
+  if (!rm) L.push(`${C.dim} press m to open a meeting${C.r}`)
+  else {
+    const live = rm.status === 'talking' || String(rm.status).startsWith('writing')
+    L.push(` ${live ? `${C.y}◐` : rm.status === 'done' ? `${C.g}✓` : `${C.red}✗`}${C.r} ${C.b}${rm.topic}${C.r}`)
+    L.push(`   ${C.c}${MODES[modeOf(rm.mode)].label}${C.r} ${C.dim}· ${rm.status}${rm.speaking ? ` · ${rm.speaking} talks` : ''} · ${rm.turn || 0}/${rm.turns || 0}${C.r}`)
+    L.push(`   ${C.dim}${(rm.members || []).map(m => m.name).join(', ')}${C.r}`)
+    if (rm.status === 'done' && rm.summary) {
+      const words = rm.summary.replace(/\s+/g, ' ').split(' ')
+      const lines = ['']
+      for (const w of words) { if (lines.at(-1) && strWidth(lines.at(-1) + ' ' + w) > W - 4) lines.push(''); lines[lines.length - 1] = lines.at(-1) ? `${lines.at(-1)} ${w}` : w }
+      for (const l of lines.slice(0, 4)) L.push(`   ${l}`)
+      if (lines.length > 4) L.push(`   ${C.dim}… more in the file${C.r}`)
+    }
+    if (rm.status === 'done' && rm.plan) L.push(`   ${rm.decision ? `${rm.decision === 'GO' ? C.g : C.red}${C.b}${rm.decision}${C.r} ` : ''}${C.g}${path.basename(rm.plan)}${C.r}`)
+    L.push(`${C.dim} m new meeting${C.r}`)
+  }
 
   if (st.flash && now - (st.flashAt || 0) < 8000) {
     L.push('')
     L.push(`${C.inv}${C.b} ${st.flash} ${C.r}`)
   }
 
-  const body = L.slice(0, Math.max(0, rows - 1))
-  while (body.length < rows - 1) body.push('')
-  body.push(`${C.dim}y ok · n new · f focus · r relay${C.r}`)
-  return { text: body.map(l => fit(l, W)).join('\n'), rowMap, buttons }
+  // Scroll: the wheel or j/k moves a window over the lines; clicks map through the same offset.
+  const view = Math.max(0, rows - 1)
+  const maxOff = Math.max(0, L.length - view)
+  const off = Math.min(Math.max(0, st.scroll || 0), maxOff)
+  st.scroll = off
+  st.scrollMax = maxOff
+  const body = L.slice(off, off + view)
+  while (body.length < view) body.push('')
+  const shiftedRows = []
+  rowMap.forEach((p, i) => { if (p && i >= off && i < off + view) shiftedRows[i - off] = p })
+  const shiftedButtons = buttons.filter(b => b.row >= off && b.row < off + view).map(b => ({ ...b, row: b.row - off }))
+  const more = maxOff ? ` ${C.r}${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}` : ''
+  body.push(`${C.dim}y ok · n new · m room · r relay${more}${C.r}`)
+  return { text: body.map(l => fit(l, W)).join('\n'), rowMap: shiftedRows, buttons: shiftedButtons }
 }
 
 // ---------- main ----------
@@ -494,17 +593,19 @@ async function main() {
   const out = process.stdout
   if (!out.isTTY) {
     readTasks()
+    S.room = latestRoom()
     S.usage = readUsage()
-    await Promise.all([scanCrew(), sampleSlow(), sampleInfo(), checkRelay({ heal: false })])
+    await Promise.all([scanCrew(), sampleSlow(), sampleInfo(), checkRelay({ heal: false }), sampleAiUsage()])
     S.lan.healedAt = Date.now() // print mode never starts anything
     await checkLan()
     console.log(strip(render(S, 40, 40).text))
     return
   }
   if (S.self) await run('tmux', ['select-pane', '-t', S.self, '-T', 'radar'])
-  out.write('\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h')
+  // Autowrap off (?7l): a line one cell too wide is clipped instead of wrapping and scrolling the sidebar.
+  out.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h')
   const bye = () => {
-    out.write('\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l')
+    out.write('\x1b[?1000l\x1b[?1006l\x1b[?7h\x1b[?25h\x1b[?1049l')
     process.exit(0)
   }
   process.on('SIGINT', bye)
@@ -527,16 +628,17 @@ async function main() {
       S.usage = readUsage()
       if (n % 5 === 0) await sampleInfo()
       if (n % 10 === 0) await sampleSlow()
+      if (n % 80 === 2) sampleAiUsage().then(draw) // about every 2 minutes; agy usage takes a few seconds
       if (n % 4 === 0) await sampleGit()
       if (n % 7 === 0) await checkRelay()
       if (n % 7 === 3) await checkLan()
-      if (S.focusEnd && Date.now() >= S.focusEnd) {
-        S.focusEnd = 0
+      const room = latestRoom()
+      if (S.room && room && room.id === S.room.id && S.room.status !== 'done' && room.status === 'done') {
         out.write('\x07')
-        S.flash = 'focus done, take a break'
+        S.flash = 'meeting done, plan written'
         S.flashAt = Date.now()
-        run('osascript', ['-e', 'display notification "25 minutes done. Take a break." with title "Radar" sound name "Glass"'])
       }
+      S.room = room
     } finally {
       busy = false
     }
@@ -552,6 +654,12 @@ async function main() {
   process.stdin.on('data', async buf => {
     const s = buf.toString()
     const m = s.match(/\x1b\[<(\d+);(\d+);(\d+)M/)
+    const scrollBy = d => { S.scroll = Math.min(S.scrollMax || 0, Math.max(0, (S.scroll || 0) + d)); draw() }
+    if (m && (m[1] === '64' || m[1] === '65')) return scrollBy(m[1] === '64' ? -3 : 3)
+    if (s === 'k' || s === '\x1b[A') return scrollBy(-1)
+    if (s === 'j' || s === '\x1b[B') return scrollBy(1)
+    if (s === '\x1b[5~') return scrollBy(-10)
+    if (s === '\x1b[6~') return scrollBy(10)
     if (m) {
       if (m[1] !== '0') return
       const col = Number(m[2]) - 1, row = Number(m[3]) - 1
@@ -583,7 +691,13 @@ async function main() {
       S.flash = 'new Claude window'
       S.flashAt = Date.now()
     }
-    if (s === 'f') S.focusEnd = S.focusEnd > Date.now() ? 0 : Date.now() + FOCUS_MS
+    if (s === 'm') {
+      // The room opens as the bottom half of the sidebar, where the focus timer used to be.
+      const dir = (await run('tmux', ['display-message', '-p', '-t', focusedPaneFrom(await run('tmux', ['list-panes', '-t', S.self || '', '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self) || S.self || '', '#{pane_current_path}'])).trim() || os.homedir()
+      await run('tmux', ['split-window', '-v', '-l', '50%', '-t', S.self || '', '-c', dir, `'${process.execPath}' '${path.join(HERE, 'room.mjs')}'`])
+      S.flash = 'room opened'
+      S.flashAt = Date.now()
+    }
     if (s === 'r') {
       S.relay.note = 'restarting…'
       draw()

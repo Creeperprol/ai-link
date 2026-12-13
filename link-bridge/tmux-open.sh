@@ -1,5 +1,5 @@
 #!/bin/bash
-# Open a full-screen tmux workspace with N terminal or AI panes + the left-side Radar sidebar (live crew, phone relay, Mac vitals, focus timer).
+# Open a full-screen tmux workspace with N terminal or AI panes + the left-side Radar sidebar (live crew, phone relay, Mac vitals, meeting room).
 #
 #   ai-tmux [-n COUNT] [-m MODE] [-l LAYOUT] [-s SESSION] [-d DIR] [--no-sidebar] [--dry-run]
 #     -n COUNT       number of panes, 1-8 (default: 3)

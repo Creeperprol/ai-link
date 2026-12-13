@@ -1,5 +1,5 @@
 #!/bin/bash
-# Open a tmux workspace with a persistent left-side Radar sidebar (live crew, phone relay, Mac vitals, focus timer).
+# Open a tmux workspace with a persistent left-side Radar sidebar (live crew, phone relay, Mac vitals, meeting room).
 # Picking (or clicking) any session in the left sidebar swaps it into the right-hand main pane
 # while keeping the left sidebar pinned.
 #

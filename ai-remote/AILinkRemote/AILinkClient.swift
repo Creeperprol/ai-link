@@ -22,13 +22,14 @@ final class AILinkClient: ObservableObject {
 
     init() {
         // Built-in pairing from Local.xcconfig (via Info.plist). It replaces saved settings that are
-        // empty, localhost or the retired Supabase relay, so an updated build pairs itself.
+        // empty, localhost or the retired Supabase relay, so an updated build pairs itself. It also replaces
+        // the saved key when the saved server is the bundled one, so a rotated relay key reaches the app.
         let info = Bundle.main.infoDictionary
         let bundledURL = (info?["AILinkCloudURL"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         let bundledKey = (info?["AILinkCloudKey"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         let savedURL = UserDefaults.standard.string(forKey: "ailink_server_url") ?? ""
         let savedIsStale = savedURL.isEmpty || savedURL.contains("127.0.0.1") || savedURL.contains("supabase")
-        if !bundledURL.isEmpty, !bundledKey.isEmpty, savedIsStale {
+        if !bundledURL.isEmpty, !bundledKey.isEmpty, savedIsStale || savedURL == bundledURL {
             self.serverURL = bundledURL
             self.apiKey = bundledKey
             UserDefaults.standard.set(bundledURL, forKey: "ailink_server_url")

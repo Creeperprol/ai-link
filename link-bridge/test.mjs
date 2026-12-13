@@ -819,6 +819,109 @@ test('remote-tasks.mjs: task prompt, result parsing, worker choice and preview p
   assert.equal(st.summary()[0].id, 't9')
 })
 
+test('room.mjs: turn order, prompts, transcript parsing, room drawing and latest room', async () => {
+  const { turnOrder, turnPrompt, planPrompt, parseTranscript, drawRoom, latestRoom, slug, wrap, mascotFor } = await import('./room.mjs')
+  const a = { pane: '%1', cli: 'claude', name: 'claude-1' }, b = { pane: '%2', cli: 'codex', name: 'codex-1' }
+  assert.deepEqual(turnOrder([a, b], 2).map(m => m.name), ['claude-1', 'codex-1', 'claude-1', 'codex-1'])
+  const tp = turnPrompt({ id: 'r1', topic: 'ship v2', name: 'codex-1', file: '/x/t.md', round: 1, rounds: 2, others: ['claude-1'] })
+  assert.ok(!tp.includes('\n') && tp.startsWith('[ROOM r1]') && tp.includes('- **codex-1:**') && tp.includes('/x/t.md'))
+  const pp = planPrompt({ id: 'r1', topic: 'ship v2', name: 'claude-1', file: '/x/t.md', plan: '/o/room-ship-v2.md' })
+  assert.ok(!pp.includes('\n') && pp.includes('/o/room-ship-v2.md') && pp.includes('## Action items'))
+  assert.deepEqual(parseTranscript('# Meeting\n- **claude-1:** hi there\nnoise\n- **codex-1:** ok'), [{ who: 'claude-1', text: 'hi there' }, { who: 'codex-1', text: 'ok' }])
+  assert.equal(slug('Ship v2: the plan!'), 'ship-v2-the-plan')
+  assert.ok(wrap('one two three four', 7).every(l => l.length <= 7))
+  assert.equal(mascotFor('nope'), mascotFor('other'))
+  const lines = drawRoom({ id: 'r1', topic: 'ship v2', members: [a, b], speaking: 'codex-1', turn: 2, turns: 4, status: 'talking', transcript: '- **claude-1:** we should cut scope' }, 40, 30)
+  const plain = lines.map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.equal(lines.length, 30)
+  assert.ok(plain.every(l => l.length <= 40))
+  assert.ok(plain.some(l => l.includes('codex-1 is thinking')))
+  assert.ok(plain.some(l => l.includes('[◉o◉]')) && plain.some(l => l.includes('(•ᴗ•)')))
+  assert.ok(plain.some(l => l.includes('claude-1: we should cut scope')))
+  const dir = path.join(HOME, 'rooms')
+  for (const [id, at] of [['r1', 1], ['r2', 5]]) { fs.mkdirSync(path.join(dir, id), { recursive: true }); fs.writeFileSync(path.join(dir, id, 'room.json'), JSON.stringify({ id, updatedAt: at })) }
+  assert.equal(latestRoom(dir).id, 'r2')
+  const { render } = await import('./radar.mjs')
+  const st = { crew: [], relay: {}, cpu: 0, mem: 0, room: { id: 'r2', topic: 'ship v2', status: 'done', turn: 4, turns: 4, members: [a, b], plan: '/o/room-ship-v2.md' } }
+  const side = render(st, 32, 80, 1000).text.replace(/\x1b\[[0-9;]*m/g, '')
+  assert.match(side, /ROOM/)
+  assert.match(side, /room-ship-v2\.md/)
+  assert.doesNotMatch(side, /FOCUS|focus/)
+})
+
+test('room.mjs: room types (human discussion, AI debate, AI work) and the human voice', async () => {
+  const { MODES, modeOf, sideOf, turnPrompt, planPrompt, humanSay, parseTranscript, drawRoom, HUMAN } = await import('./room.mjs')
+  assert.deepEqual(Object.keys(MODES), ['discuss', 'debate', 'work', 'review'])
+  assert.equal(modeOf('nope'), 'discuss')
+  const ms = [{ name: 'a', cli: 'claude', pane: '%1' }, { name: 'b', cli: 'codex', pane: '%2' }, { name: 'c', cli: 'agy', pane: '%3' }]
+  assert.deepEqual(ms.map(m => sideOf(ms, m.name)), ['FOR', 'AGAINST', 'FOR'])
+  const base = { id: 'r1', topic: 'tabs beat spaces', name: 'b', file: '/x/t.md', rounds: 2, others: ['a', 'c'], outDir: '/w' }
+  const deb = turnPrompt({ ...base, round: 1, mode: 'debate', side: 'AGAINST' })
+  assert.ok(deb.includes('AI debate') && deb.includes('You argue AGAINST') && deb.includes('Motion: "tabs beat spaces"') && !deb.includes('\n'))
+  const w1 = turnPrompt({ ...base, round: 1, mode: 'work' }), w2 = turnPrompt({ ...base, round: 2, mode: 'work' })
+  assert.ok(w1.includes('Claim ONE') && w1.includes('Do not change any files'))
+  assert.ok(w2.includes('do the part you claimed') && w2.includes('inside /w only'))
+  const dis = turnPrompt({ ...base, round: 1 })
+  assert.ok(dis.includes('Human discussion') && dis.includes(`human (${HUMAN})`))
+  assert.ok(planPrompt({ ...base, plan: '/o/debate-x.md', mode: 'debate' }).includes('## Verdict'))
+  assert.ok(planPrompt({ ...base, plan: '/o/work-x.md', mode: 'work' }).includes('## Left to do'))
+  const f = path.join(HOME, 'human.md')
+  fs.writeFileSync(f, '# t\n')
+  assert.ok(humanSay(f, '  hello\n team  '))
+  assert.ok(!humanSay(f, '   '))
+  assert.deepEqual(parseTranscript(fs.readFileSync(f, 'utf8')), [{ who: HUMAN, text: 'hello team' }])
+  const plain = drawRoom({ id: 'r1', mode: 'debate', topic: 'tabs', members: ms, turn: 1, turns: 6, status: 'talking', transcript: '' }, 40, 32).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(plain[0].includes('AI debate'))
+  assert.ok(plain.some(l => l.includes('FOR')) && plain.some(l => l.includes('AGAINST')))
+  assert.ok(plain.every(l => l.length <= 40))
+  const typing = drawRoom({ id: 'r1', mode: 'discuss', topic: 't', members: ms, status: 'talking', transcript: '', typing: 'hi' }, 40, 30).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(typing.some(l => l.includes('you: hi')))
+})
+
+test('room.mjs: review room (presenter, roles, evidence, go/no-go)', async () => {
+  const { roleOf, chairOf, decisionOf, turnPrompt, planPrompt, drawRoom, ROLES, PRESENTER } = await import('./room.mjs')
+  const ms = [{ name: 'a', cli: 'claude', pane: '%1' }, { name: 'b', cli: 'codex', pane: '%2' }, { name: 'c', cli: 'agy', pane: '%3' }, { name: 'd', cli: 'codex', pane: '%4' }, { name: 'e', cli: 'agy', pane: '%5' }]
+  assert.deepEqual(ms.map(m => roleOf(ms, m.name)), [PRESENTER, ...ROLES, 'security'])
+  assert.deepEqual(ms.slice(0, 3).map(m => roleOf(ms, m.name, ['perf'])), [PRESENTER, 'perf', 'perf'])
+  assert.equal(chairOf(ms, 'review').name, 'b')
+  assert.equal(chairOf(ms.slice(0, 1), 'review').name, 'a')
+  assert.equal(chairOf(ms, 'debate').name, 'a')
+  assert.equal(decisionOf('# Review: x\n\nDecision: GO\n'), 'GO')
+  assert.equal(decisionOf('**Decision:** NO-GO'), 'NO-GO')
+  assert.equal(decisionOf('no decision here, go team'), '')
+  const base = { id: 'r1', topic: 'the diff', file: '/x/t.md', rounds: 2, others: ['b'], outDir: '/w', mode: 'review' }
+  const pres = turnPrompt({ ...base, name: 'a', round: 1, role: PRESENTER })
+  assert.ok(pres.includes('PRESENTER') && pres.includes('what changed') && pres.includes('Cite evidence') && !pres.includes('\n'))
+  const rev1 = turnPrompt({ ...base, name: 'b', round: 1, role: 'security' })
+  assert.ok(rev1.includes('SECURITY reviewer') && rev1.includes('CRITICAL or MINOR') && rev1.includes('NO-GO') && rev1.includes('do not edit any file'))
+  const rev2 = turnPrompt({ ...base, name: 'b', round: 2, role: 'security' })
+  assert.ok(rev2.includes('Re-check') && rev2.includes('resolved'))
+  const plan = planPrompt({ ...base, name: 'b', plan: '/o/review-x.md' })
+  for (const k of ['Decision: GO', '## Blockers', '## Human override', 'override:', 'cannot block', 'not an approval', '## Not checked']) assert.ok(plan.includes(k), k)
+  const plain = drawRoom({ id: 'r1', mode: 'review', roles: ROLES, topic: 'diff', members: ms.slice(0, 4), turn: 1, turns: 8, status: 'talking', transcript: '' }, 40, 32).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(plain[0].includes('Review'))
+  assert.ok(plain.some(l => l.includes('presente')) && plain.some(l => l.includes('security')) && plain.some(l => l.includes('tests')))
+  assert.ok(plain.at(-1).includes('t talk') && plain.every(l => l.length <= 40))
+  const done = drawRoom({ id: 'r1', mode: 'review', topic: 'diff', members: ms.slice(0, 2), status: 'done', decision: 'NO-GO', plan: '/o/review-diff.md', transcript: '' }, 50, 30).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(done.some(l => l.includes('NO-GO') && l.includes('review-diff.md')))
+})
+
+test('room.mjs typeInto presses Enter again until the pane reacts', async () => {
+  const { typeInto } = await import('./room.mjs')
+  const sent = []
+  let reactAfter = 2, enters = 0
+  const tmux = async (_c, args) => {
+    if (args[0] === 'send-keys') { sent.push(args.slice(3).join(' ')); if (args.at(-1) === 'Enter') enters++; return '' }
+    return enters >= reactAfter ? `working ${enters}` : 'idle prompt'
+  }
+  assert.equal(await typeInto('%9', 'hello', { tmux, wait: async () => {} }), true)
+  assert.equal(enters, 2)
+  assert.equal(sent[0], '-l -- hello')
+  enters = 0; reactAfter = 99
+  assert.equal(await typeInto('%9', 'x', { tmux, wait: async () => {} }), false)
+  assert.equal(enters, 3)
+})
+
 test('radar.mjs reads usage snapshots and formats reset times', async () => {
   const { readUsage, resetIn, parseGit } = await import('./radar.mjs')
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'))
@@ -831,4 +934,62 @@ test('radar.mjs reads usage snapshots and formats reset times', async () => {
   assert.equal(resetIn(now / 1000 - 10, now), 'now')
   assert.deepEqual(parseGit('main\n', ' M a\n?? b\n', '2\n'), { branch: 'main', changed: 2, ahead: 2 })
   assert.equal(parseGit('', '', ''), null)
+})
+
+test('width.mjs: emoji and CJK take two cells, cut and fit stay inside the width', async () => {
+  const { strWidth, cutCells, fitCells } = await import('./width.mjs')
+  assert.equal(strWidth('abc'), 3)
+  assert.equal(strWidth('✅ ok'), 5)
+  assert.equal(strWidth('日本'), 4)
+  assert.equal(strWidth('\x1b[32mhi\x1b[0m'), 2)
+  assert.equal(strWidth('é'), 1)
+  for (const s of ['✅✅✅✅✅✅', '日本語のテキストです', 'plain text that is long', '\x1b[1m✅ bold\x1b[0m done']) {
+    assert.ok(strWidth(cutCells(s, 7)) <= 7, s)
+    assert.equal(strWidth(fitCells(s, 7)), 7, s)
+  }
+})
+
+test('room.mjs: result summary for the panel, and wide text never overflows the room', async () => {
+  const { summaryOf, drawRoom } = await import('./room.mjs')
+  const deb = '# t\n\n## Verdict\n\nFOR won narrowly.\n\n## Strongest FOR points\n- x\n'
+  assert.equal(summaryOf('debate', deb), 'FOR won narrowly.')
+  assert.equal(summaryOf('review', '# R\n\nDecision: NO-GO\n\n## Why\nTests fail.\n\n## Reviewers\n- b: GO\n'), 'Decision: NO-GO\nTests fail.')
+  assert.equal(summaryOf('discuss', '# t\n\nsum\n\n## Decisions\n- [ ] ship it\n- keep tests\n\n## Action items\n- a\n'), '• ship it\n• keep tests')
+  assert.equal(summaryOf('work', '# t\n\nA short summary.\n'), 'A short summary.')
+  const ms = [{ name: 'a', cli: 'claude', pane: '%1' }, { name: 'b', cli: 'codex', pane: '%2' }]
+  const done = drawRoom({ id: 'r1', mode: 'debate', topic: 't', members: ms, status: 'done', plan: '/o/debate-t.md', summary: 'FOR won ✅✅ because 日本語 reasons '.repeat(4), transcript: '- **a:** hi\n' }, 40, 30).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(done.some(l => l.includes('VERDICT')) && done.some(l => l.includes('FOR won')))
+  assert.ok(!done.some(l => l.includes('TRANSCRIPT')))
+  const { strWidth } = await import('./width.mjs')
+  assert.ok(done.every(l => strWidth(l) === 40), 'every line exactly 40 cells')
+  const talk = drawRoom({ id: 'r1', mode: 'debate', topic: 't ✅', members: ms, status: 'talking', transcript: '- **a:** emoji ✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅✅ end\n' }, 40, 30).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(talk.every(l => strWidth(l) === 40))
+})
+
+test('radar.mjs: Codex and agy usage parsing, and scrolling the sidebar', async () => {
+  const { parseCodexLimits, parseAgyUsage, render, windowName } = await import('./radar.mjs')
+  assert.deepEqual([300, 1440, 10080, 43200].map(windowName), ['5h', 'day', 'week', 'month'])
+  const line = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 3, window_minutes: 43200, resets_at: 1799506143 }, secondary: null, plan_type: 'free' } } })
+  assert.deepEqual(parseCodexLimits(`{"x":1}\n${line}\n{"y":2}\n`), { plan: 'free', limits: [{ name: 'month', pct: 3, resetsAt: 1799506143 }] })
+  assert.equal(parseCodexLimits('nothing'), null)
+  const agy = JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.25, reset_time: '2026-12-13T03:52:57Z' }, { id: 'gemini-5h', window: '5h', disabled: true, remaining_fraction: 1 }] }, { name: 'Claude and GPT models', buckets: [{ id: '3p-weekly', window: 'weekly', remaining_fraction: 1 }] }] } } })
+  assert.deepEqual(parseAgyUsage(agy), [{ group: 'gemini', name: 'week', pct: 75, resetsAt: '2026-12-13T03:52:57Z' }, { group: 'clau/gpt', name: 'week', pct: 0, resetsAt: null }])
+  assert.equal(parseAgyUsage('not json'), null)
+  const st = { crew: Array.from({ length: 12 }, (_, i) => ({ pane: `%${i}`, name: `w-${i}`, cli: 'claude', state: 'idle', since: Date.now() })), tasks: [], usage: [], relay: {}, lan: { machines: [] }, codex: { plan: 'free', limits: [{ name: 'month', pct: 3 }] }, agy: { limits: [{ group: 'gemini', name: 'week', pct: 100 }] }, scroll: 0 }
+  const strip = t => t.replace(/\x1b\[[0-9;]*m/g, '')
+  let r
+  try { r = render(st, 40, 20) } catch (e) { return assert.fail('render threw: ' + e.message) }
+  assert.ok(st.scrollMax > 0, 'content taller than the pane can scroll')
+  assert.ok(strip(r.text).split('\n').at(-1).includes('▼'))
+  const firstPaneRow = r.rowMap.findIndex(Boolean)
+  st.scroll = 5
+  const r2 = render(st, 40, 20)
+  assert.equal(r2.rowMap.findIndex(Boolean), firstPaneRow - 5, 'click rows move with the scroll')
+  assert.ok(strip(r2.text).split('\n').at(-1).includes('▲'))
+  st.scroll = 999
+  const r3 = render(st, 40, 20)
+  assert.equal(st.scroll, st.scrollMax)
+  st.scroll = 0
+  const tall = strip(render(st, 40, 200).text)
+  assert.ok(tall.includes('codex free') && tall.includes('gemini') && tall.includes('100%'))
 })
