@@ -28,6 +28,8 @@ import { fileURLToPath } from 'node:url'
 import { tmuxControlAction, focusedPaneFrom } from './picker.mjs'
 import { latestRoom, MODES, modeOf } from './room.mjs'
 import { fitCells, strWidth } from './width.mjs'
+import { notifyCrew } from './notify.mjs'
+import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, writeCache, agyAccount } from './accounts.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
@@ -110,6 +112,9 @@ const S = {
   codex: null, // Codex account limits from its newest session file
   agy: null, // agy quota groups from `agy usage --json`
   scroll: 0, scrollMax: 0,
+  accounts: [], // [{ cli, account, limits: [{ name, pct, resetsAt }], at, inTmux }]
+  inTmux: new Set(), // "claude:main", "codex:2" ... accounts with an AI running in a tmux pane
+  showAllAccounts: false,
   top: '', uptime: '',
   flash: '',
   lastCpu: os.cpus(),
@@ -131,11 +136,11 @@ function readPeers() {
 }
 
 async function scanCrew() {
-  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}'])
+  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}\t#{pane_title}'])
   const peers = readPeers()
   const crew = []
   for (const line of out.trim().split('\n')) {
-    const [pane, cmd, where] = line.split('\t')
+    const [pane, cmd, where, title] = line.split('\t')
     if (!pane || pane === S.self) continue
     const peer = peers.get(pane)
     if (!peer && !AI_CMD.test(cmd || '')) continue
@@ -148,6 +153,8 @@ async function scanCrew() {
       process.stdout.write('\x07')
       S.flash = `${peer?.name || cli} ${state === 'waiting' ? 'needs you' : 'finished'}`
       S.flashAt = Date.now()
+      // Mac notification with the mascot; only the full Radar sends them, so extra (passive) sidebars do not repeat it.
+      if (!PASSIVE) notifyCrew({ cli, name: peer?.name || cli, state, title, pane, where })
     }
     const since = prev && prev.state === state ? prev.since : Date.now()
     S.states.set(pane, { state, since })
@@ -245,11 +252,40 @@ export function parseAgyUsage(text) {
     return out
   } catch { return null }
 }
+// Accounts in use by tmux panes: the AI process under each pane, and its CLAUDE_CONFIG_DIR / CODEX_HOME.
+async function scanTmuxAccounts() {
+  const panes = (await run('tmux', ['list-panes', '-a', '-F', '#{pane_pid}'])).split('\n').map(Number).filter(Boolean)
+  const procs = (await run('ps', ['-Ao', 'pid=,ppid=,comm='])).split('\n').map(l => l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean).map(m => ({ pid: +m[1], ppid: +m[2], cli: path.basename(m[3]) }))
+  const kids = new Map()
+  for (const p of procs) (kids.get(p.ppid) || kids.set(p.ppid, []).get(p.ppid)).push(p)
+  const set = new Set()
+  for (const root of panes) {
+    // The pane's shell, its children and grandchildren (claude / codex / agy, maybe under a wrapper).
+    const seen = [{ pid: root, cli: procs.find(p => p.pid === root)?.cli || '' }]
+    for (let i = 0; i < seen.length && i < 30; i++) for (const k of kids.get(seen[i].pid) || []) seen.push(k)
+    for (const p of seen) {
+      const cli = p.cli === 'claude' || /^\d+\.\d+/.test(p.cli) ? 'claude' : p.cli === 'codex' ? 'codex' : p.cli === 'agy' ? 'agy' : ''
+      if (!cli) continue
+      const account = cli === 'agy' ? agyAccount() : accountFromEnv(cli, envFromPs(await run('ps', ['eww', '-o', 'command=', '-p', String(p.pid)])))
+      set.add(`${cli}:${account}`)
+      break
+    }
+  }
+  return set
+}
+function rebuildAccounts() {
+  const claude = (S.usage || []).map(u => ({ ...u, account: claudeAccountOf(u.id) }))
+  const known = [...accountHomes('claude').map(h => `claude:${h.account}`), ...accountHomes('codex').map(h => `codex:${h.account}`), `agy:${agyAccount()}`]
+  S.accounts = buildAccounts({ claude, codex: S.codexByAcc || {}, agy: S.agy, inTmux: S.inTmux, known, cache: S.accounts.length ? S.accounts : readCache() })
+}
 async function sampleAiUsage() {
-  S.codex = readCodexUsage()
+  S.codexByAcc = Object.fromEntries(accountHomes('codex').map(h => [h.account, readCodexUsage(h.dir)]))
+  S.inTmux = await scanTmuxAccounts()
   const out = await run('agy', ['usage', '--json'], 20000)
   const u = parseAgyUsage(out)
-  if (u) S.agy = { limits: u, at: Date.now() }
+  if (u) S.agy = { limits: u, at: Date.now(), account: agyAccount() }
+  rebuildAccounts()
+  writeCache(S.accounts)
 }
 
 async function checkRelay({ heal = true, force = false } = {}) {
@@ -455,42 +491,31 @@ export function render(st, cols, rows, now = Date.now()) {
   }
   L.push('')
 
+  // USAGE: one line per account, limits as small bars. Accounts running in tmux always show; others fold.
+  const accts = st.accounts || []
+  const shown = accts.filter(a => a.inTmux || st.showAllAccounts || !accts.some(x => x.inTmux))
+  const hidden = accts.length - shown.length
   head('USAGE')
-  const usage = st.usage || []
-  if (!usage.length) L.push(`${C.dim} waiting for a statusline${C.r}`)
-  else {
-    // Account limits are the same for every session: take the freshest.
-    const lim = usage.find(u => u.rateLimits && Object.keys(u.rateLimits).length)?.rateLimits || {}
-    if (Object.keys(lim).length) L.push(` ${C.b}claude${C.r}`)
-    for (const [k, name] of [['five_hour', '5h'], ['seven_day', 'week'], ['spend_limit', 'spend']]) {
-      const v = lim[k]
-      if (!v || v.pct == null) continue
-      const f = v.pct / 100
-      L.push(` ${name.padEnd(5)}${tone(f)}${bar(f, Math.max(4, W - 13))}${C.r} ${`${Math.round(v.pct)}%`.padStart(4)}`)
-      if (v.resetsAt) L.push(`      ${C.dim}resets ${resetIn(v.resetsAt, now)}${C.r}`)
+  if (!accts.length) L.push(`${C.dim} waiting for a statusline${C.r}`)
+  const shortReset = v => { const r = resetIn(v, now); return /^\d+h|^\d+m|now/.test(r) ? r.replace(/(\d+h)\d+m/, '$1') : `${Math.max(1, Math.round(((typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v)) - now) / 86400000))}d` }
+  const mini = Math.max(3, Math.min(8, Math.floor((W - 13) / 2) - 9))
+  for (const a of shown) {
+    const label = a.account === 'main' ? a.cli : `${a.cli}·${a.account}`
+    const parts = a.limits.slice(0, 2).map(l => {
+      const f = Math.min(1, Math.max(0, l.pct / 100))
+      if (l.pct >= 100) return `${l.name} ${C.red}${C.b}full${C.r}${l.resetsAt ? `${C.dim}↻${shortReset(l.resetsAt)}${C.r}` : ''}`
+      return `${l.name} ${tone(f)}${bar(f, mini)}${C.r}${`${Math.round(l.pct)}%`.padStart(4)}`
+    })
+    const dot = a.inTmux ? `${C.g}●${C.r}` : `${C.dim}○${C.r}`
+    L.push(` ${dot} ${C.b}${label.padEnd(9)}${C.r}${parts.length ? parts.join(' ') : `${C.dim}no data yet${C.r}`}`)
+  }
+  if (hidden > 0 || st.showAllAccounts) {
+    const any = accts.some(x => x.inTmux) && accts.length > accts.filter(x => x.inTmux).length
+    if (any) {
+      const text = st.showAllAccounts ? ' ▾ hide other accounts' : ` ▸ ${hidden} other account${hidden === 1 ? '' : 's'}`
+      buttons.push({ row: L.length, x0: 0, x1: W - 1, action: 'toggle-accounts' })
+      L.push(`${C.c}${text}${C.r}`)
     }
-    let cost = 0
-    for (const u of usage.slice(0, 4)) {
-      const f = (u.ctxPct || 0) / 100
-      if (typeof u.costUsd === 'number') cost += u.costUsd
-      L.push(` ${C.b}${u.name || String(u.id).slice(0, 8)}${C.r} ${C.dim}${u.model || ''}${u.effort ? ` ${u.effort}` : ''}${C.r}`)
-      L.push(`   ctx ${tone(f)}${bar(f, Math.max(4, W - 14))}${C.r} ${`${u.ctxPct || 0}%`.padStart(4)}`)
-    }
-    for (const u of usage.slice(4)) if (typeof u.costUsd === 'number') cost += u.costUsd
-    if (cost) L.push(` ${C.dim}cost (live sessions)${C.r} ${C.g}$${cost.toFixed(2)}${C.r}`)
-  }
-  const limRow = (name, pct, resetsAt) => {
-    const f = Math.min(1, Math.max(0, pct / 100))
-    L.push(` ${name.padEnd(9)}${tone(f)}${bar(f, Math.max(4, W - 17))}${C.r} ${`${Math.round(pct)}%`.padStart(4)}`)
-    if (resetsAt) L.push(`          ${C.dim}resets ${resetIn(resetsAt, now)}${C.r}`)
-  }
-  if (st.codex?.limits?.length) {
-    L.push(` ${C.b}codex${C.r} ${C.dim}${st.codex.plan || ''}${st.codex.at ? ` · seen ${ago(now - st.codex.at)}` : ''}${C.r}`)
-    for (const l of st.codex.limits) limRow(l.name, l.pct, l.resetsAt)
-  }
-  if (st.agy?.limits?.length) {
-    L.push(` ${C.b}agy${C.r} ${C.dim}used${C.r}`)
-    for (const l of st.agy.limits) limRow(l.name === 'week' ? l.group : `${l.group.slice(0, 5)} ${l.name}`, l.pct, l.resetsAt)
   }
   L.push('')
 
@@ -596,6 +621,7 @@ async function main() {
     S.room = latestRoom()
     S.usage = readUsage()
     await Promise.all([scanCrew(), sampleSlow(), sampleInfo(), checkRelay({ heal: false }), sampleAiUsage()])
+    rebuildAccounts()
     S.lan.healedAt = Date.now() // print mode never starts anything
     await checkLan()
     console.log(strip(render(S, 40, 40).text))
@@ -626,6 +652,7 @@ async function main() {
       await scanCrew()
       readTasks()
       S.usage = readUsage()
+      rebuildAccounts()
       if (n % 5 === 0) await sampleInfo()
       if (n % 10 === 0) await sampleSlow()
       if (n % 80 === 2) sampleAiUsage().then(draw) // about every 2 minutes; agy usage takes a few seconds
@@ -664,6 +691,7 @@ async function main() {
       if (m[1] !== '0') return
       const col = Number(m[2]) - 1, row = Number(m[3]) - 1
       const btn = (S.buttons || []).find(b => b.row === row && col >= b.x0 && col <= b.x1)
+      if (btn?.action === 'toggle-accounts') { S.showAllAccounts = !S.showAllAccounts; draw(); return }
       if (btn) {
         await control(btn.action)
         draw()
@@ -677,6 +705,7 @@ async function main() {
       }
       return
     }
+    if (s === 'a') { S.showAllAccounts = !S.showAllAccounts; draw(); return }
     if (s === 'q' || s === '\x03') bye()
     if (s === 'y') {
       const w = S.crew.find(c => c.state === 'waiting')

@@ -991,5 +991,46 @@ test('radar.mjs: Codex and agy usage parsing, and scrolling the sidebar', async 
   assert.equal(st.scroll, st.scrollMax)
   st.scroll = 0
   const tall = strip(render(st, 40, 200).text)
-  assert.ok(tall.includes('codex free') && tall.includes('gemini') && tall.includes('100%'))
+  assert.ok(tall.includes('USAGE') && tall.includes('ROOM'))
+})
+
+test('accounts.mjs: usage per account, tmux accounts first, others fold', async () => {
+  const { accountFromEnv, envFromPs, buildAccounts, accountHomes, shortLimit } = await import('./accounts.mjs')
+  const root = path.join(HOME, 'acc')
+  fs.mkdirSync(path.join(root, 'claude', '2'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'codex', 'work'), { recursive: true })
+  assert.deepEqual(accountHomes('claude', root, HOME).map(h => h.account), ['main', '2'])
+  assert.equal(accountFromEnv('claude', { CLAUDE_CONFIG_DIR: path.join(root, 'claude', '2') }, root), '2')
+  assert.equal(accountFromEnv('claude', {}, root), 'main')
+  assert.equal(accountFromEnv('codex', { CODEX_HOME: '/elsewhere' }, root), 'main')
+  assert.deepEqual(envFromPs('claude --x A=1 TMUX_PANE=%3 CODEX_HOME=/h/c'), { A: '1', TMUX_PANE: '%3', CODEX_HOME: '/h/c' })
+  assert.equal(shortLimit('five_hour'), '5h')
+  const list = buildAccounts({
+    claude: [{ account: 'main', at: 5, rateLimits: { five_hour: { pct: 10 }, seven_day: { pct: 40 } } }, { account: '2', at: 4, rateLimits: { five_hour: { pct: 90 } } }],
+    codex: { main: { limits: [{ name: 'month', pct: 3 }], at: 1 } },
+    agy: { account: 'main', at: 2, limits: [{ group: 'gemini', name: 'week', pct: 99 }, { group: 'gemini', name: '5h', pct: 0 }, { group: 'clau/gpt', name: 'week', pct: 6 }] },
+    inTmux: new Set(['claude:main', 'agy:main']),
+    known: ['codex:work'],
+  })
+  assert.deepEqual(list.map(a => `${a.cli}:${a.account}:${a.inTmux}`), ['claude:main:true', 'claude:2:false', 'codex:main:false', 'codex:work:false', 'agy:main:true'])
+  assert.deepEqual(list.find(a => a.cli === 'agy').limits.map(l => `${l.name}${l.pct}`), ['gem99', 'c+g6'])
+  assert.deepEqual(list.find(a => a.cli === 'codex' && a.account === 'main').limits[0].name, 'mo')
+  // A cached account keeps its last values when it is not seen now.
+  const again = buildAccounts({ cache: list, inTmux: new Set(['claude:main']) })
+  assert.equal(again.find(a => a.account === '2').limits[0].pct, 90)
+
+  const { render } = await import('./radar.mjs')
+  const st = { crew: [], tasks: [], usage: [], relay: {}, lan: { machines: [] }, accounts: list, showAllAccounts: false }
+  const strip = t => t.replace(/\x1b\[[0-9;]*m/g, '')
+  const r = render(st, 42, 200)
+  const t = strip(r.text)
+  assert.ok(/claude\s+5h/.test(t) && t.includes('agy') && t.includes('gem'))
+  assert.ok(!t.includes('claude·2') && !t.includes('codex'), 'accounts not in tmux are folded')
+  assert.ok(t.includes('3 other accounts'))
+  const btn = r.buttons.find(b => b.action === 'toggle-accounts')
+  assert.ok(btn)
+  st.showAllAccounts = true
+  const t2 = strip(render(st, 42, 200).text)
+  assert.ok(t2.includes('claude·2') && t2.includes('codex·work') && t2.includes('hide other accounts'))
+  assert.ok(t2.split('\n').every(l => l.length <= 42))
 })
