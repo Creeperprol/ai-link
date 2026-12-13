@@ -61,10 +61,30 @@ struct UsageSession: Codable, Equatable, Identifiable {
     let at: Double?
 }
 
+/// One limit of one account: "5h", "wk", "mo" (Codex month), "gem" / "c+g" (agy model groups).
+struct AccountLimit: Codable, Equatable, Identifiable {
+    let name: String
+    let pct: Double
+    let resetsAt: Double?
+    var id: String { name }
+}
+
+/// A Claude, Codex or agy sign-in on the Mac (main, 2, work ...). inTmux: an AI is running on it in tmux now.
+struct UsageAccount: Codable, Equatable, Identifiable {
+    let cli: String
+    let account: String
+    let inTmux: Bool
+    let at: Double?
+    let limits: [AccountLimit]
+    var id: String { "\(cli):\(account)" }
+    var label: String { account == "main" ? cli.capitalized : "\(cli.capitalized) · \(account)" }
+}
+
 struct UsageInfo: Codable, Equatable {
     let limits: [UsageLimit]
     let sessions: [UsageSession]
     let updatedAt: Double?
+    var accounts: [UsageAccount]? = nil
 }
 
 struct StatusResponse: Codable {

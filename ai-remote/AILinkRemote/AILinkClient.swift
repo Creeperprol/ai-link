@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class AILinkClient: ObservableObject {
@@ -131,7 +132,9 @@ final class AILinkClient: ObservableObject {
                 lastError = "HTTP \(code)"
                 return
             }
-            status = try JSONDecoder().decode(StatusResponse.self, from: data)
+            let next = try JSONDecoder().decode(StatusResponse.self, from: data)
+            CrewNotifier.shared.compare(old: status?.peers, new: next.peers, name: { [weak self] in self?.displayName(for: $0) ?? $0.name })
+            status = next
             isConnected = true
             lastError = nil
         } catch {
@@ -235,5 +238,81 @@ final class AILinkClient: ObservableObject {
         } catch {
             lastDeliveryMessage = "Spawn error: \(error.localizedDescription)"
         }
+    }
+}
+
+
+/// The asset name of a CLI's mascot picture (claude, codex, agy; anything else gets the generic one).
+func mascotAsset(_ cli: String) -> String {
+    ["claude", "codex", "agy"].contains(cli.lowercased()) ? "mascot-\(cli.lowercased())" : "mascot-other"
+}
+
+/// The mascot face from Radar's meeting room, for notification titles.
+func mascotFace(_ cli: String) -> String {
+    switch cli.lowercased() {
+    case "claude": return "(•ᴗ•)"
+    case "codex": return "[◉_◉]"
+    case "agy": return "{°ᴗ°}"
+    default: return "(o_o)"
+    }
+}
+
+/// Local notifications when a session on the Mac finishes a turn (working -> idle) or needs you (-> waiting).
+/// The title carries the mascot face and the notification shows the mascot picture.
+@MainActor
+final class CrewNotifier: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = CrewNotifier()
+    private var asked = false
+
+    func setUp() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        guard !asked else { return }
+        asked = true
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    /// Show banners while the app is open too.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+
+    func compare(old: [PeerInfo]?, new: [PeerInfo], name: (PeerInfo) -> String) {
+        guard let old else { return } // first load: nothing changed yet
+        let before = Dictionary(old.map { ($0.id, $0.state ?? "idle") }, uniquingKeysWith: { a, _ in a })
+        for p in new {
+            guard let was = before[p.id] else { continue }
+            let now = p.state ?? "idle"
+            if was == "working" && now == "idle" { post(p, name: name(p), finished: true) }
+            else if was != "waiting" && now == "waiting" { post(p, name: name(p), finished: false) }
+        }
+    }
+
+    private func post(_ p: PeerInfo, name: String, finished: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = "\(mascotFace(p.cli)) \(name) \(finished ? "finished" : "needs you")"
+        content.subtitle = [p.cli, p.machine].filter { !$0.isEmpty }.joined(separator: " · ")
+        let lines: [String] = (p.tail ?? "").components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let last: String? = lines.last { !$0.isEmpty }
+        content.body = finished ? (last ?? "Done, ready for the next task") : "Waiting for your answer"
+        content.sound = .default
+        content.threadIdentifier = "ai-link-\(p.id)"
+        if let url = mascotFile(p.cli), let att = try? UNNotificationAttachment(identifier: "mascot", url: url) {
+            content.attachments = [att]
+        }
+        let req = UNNotificationRequest(identifier: "ai-link-\(p.id)-\(Date().timeIntervalSince1970)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    /// The attachment API needs a file it can move: write the mascot asset to a fresh temporary PNG.
+    private func mascotFile(_ cli: String) -> URL? {
+        #if os(iOS)
+        guard let data = UIImage(named: mascotAsset(cli))?.pngData() else { return nil }
+        #else
+        guard let tiff = NSImage(named: mascotAsset(cli))?.tiffRepresentation,
+              let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
+        #endif
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mascot-\(UUID().uuidString).png")
+        return (try? data.write(to: url)) != nil ? url : nil
     }
 }

@@ -657,13 +657,15 @@ private func platformImage(_ data: Data) -> Image? {
 private struct UsageTab: View {
     @ObservedObject var client: AILinkClient
     @Binding var showSettings: Bool
+    @State private var showOtherAccounts = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let u = client.status?.usage, !(u.limits.isEmpty && u.sessions.isEmpty) {
+                if let u = client.status?.usage, !(u.limits.isEmpty && u.sessions.isEmpty && (u.accounts ?? []).isEmpty) {
                     VStack(alignment: .leading, spacing: 24) {
-                        if !u.limits.isEmpty {
+                        if let accts = u.accounts, !accts.isEmpty { accountsSection(accts) }
+                        if !u.limits.isEmpty && (u.accounts ?? []).isEmpty {
                             VStack(spacing: 12) {
                                 ForEach(u.limits) { l in limitCard(l) }
                             }
@@ -691,6 +693,66 @@ private struct UsageTab: View {
             .navigationTitle("Usage")
             .toolbar { ConnectionToolbar(client: client, showSettings: $showSettings) }
         }
+    }
+
+    /// Accounts with an AI running in tmux always show; the others fold behind a button (like Radar on the Mac).
+    @ViewBuilder
+    private func accountsSection(_ accts: [UsageAccount]) -> some View {
+        let live = accts.filter { $0.inTmux }
+        let others = accts.filter { !$0.inTmux }
+        let shown = live.isEmpty ? accts : (showOtherAccounts ? live + others : live)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Accounts").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(shown) { a in accountCard(a) }
+            if !live.isEmpty && !others.isEmpty {
+                Button {
+                    withAnimation(.snappy) { showOtherAccounts.toggle() }
+                } label: {
+                    Label(showOtherAccounts ? "Hide other accounts" : "Show \(others.count) other account\(others.count == 1 ? "" : "s")",
+                          systemImage: showOtherAccounts ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            }
+        }
+    }
+
+    private func accountCard(_ a: UsageAccount) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(mascotAsset(a.cli)).resizable().frame(width: 32, height: 32).clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.label).font(.subheadline.weight(.semibold))
+                    Text(a.inTmux ? "Running in tmux" : "Not running · \(ago(a.at))").font(.caption2).foregroundStyle(a.inTmux ? Theme.cli(a.cli) : .secondary)
+                }
+                Spacer()
+            }
+            if a.limits.isEmpty {
+                Text("No usage seen yet").font(.caption).foregroundStyle(.tertiary)
+            }
+            ForEach(a.limits) { l in
+                HStack(spacing: 8) {
+                    Text(limitName(l.name)).font(.caption).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                    Meter(pct: l.pct, height: 6)
+                    Text(l.pct >= 100 ? "full" : "\(Int(l.pct.rounded()))%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.level(l.pct))
+                        .frame(width: 40, alignment: .trailing)
+                }
+                if l.pct >= 60, l.resetsAt != nil {
+                    Text(resetText(l.resetsAt)).font(.caption2).foregroundStyle(.tertiary).padding(.leading, 80)
+                }
+            }
+        }
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(a.inTmux ? Theme.cli(a.cli).opacity(0.35) : Theme.line))
+    }
+
+    private func limitName(_ n: String) -> String {
+        ["5h": "5-hour", "wk": "Weekly", "mo": "Monthly", "dy": "Daily", "$": "Spend", "gem": "Gemini", "c+g": "Claude+GPT"][n] ?? n
     }
 
     private func limitCard(_ l: UsageLimit) -> some View {

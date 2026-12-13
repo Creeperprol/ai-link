@@ -76,7 +76,7 @@ export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = ne
 
 export function readCache(file = CACHE) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] } }
 export function writeCache(list, file = CACHE) {
-  try { fs.writeFileSync(file, JSON.stringify(list.map(({ cli, account, limits, at }) => ({ cli, account, limits, at })), null, 1)) } catch {}
+  try { fs.writeFileSync(file, JSON.stringify(list.map(({ cli, account, limits, at, inTmux }) => ({ cli, account, limits, at, inTmux: !!inTmux })), null, 1)) } catch {}
 }
 
 export const agyAccount = (root = ACCOUNTS_ROOT) => { try { return fs.readFileSync(path.join(root, 'agy', 'current'), 'utf8').trim() || 'main' } catch { return 'main' } }

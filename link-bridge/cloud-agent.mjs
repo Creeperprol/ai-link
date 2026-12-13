@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process'
 import { chatText, chunkText } from './chat.mjs'
 import { hostIds } from './hosts.mjs'
 import { paneState, readUsage } from './radar.mjs'
+import { readCache } from './accounts.mjs'
 import { TaskStore, RESULTS_DIR, taskPrompt, pickWorker } from './remote-tasks.mjs'
 
 const HOME = path.join(os.homedir(), '.ai-link')
@@ -87,6 +88,8 @@ const usageSummary = () => {
   return {
     limits: Object.entries(limits).map(([kind, v]) => ({ kind, percentUsed: Number(v?.pct) || 0, resetsAt: toMs(v?.resetsAt) })),
     sessions: list.slice(0, 12).map(u => ({ id: u.id, name: u.name || String(u.id).slice(0, 8), model: u.model || '', effort: u.effort || '', ctxPct: Number(u.ctxPct) || 0, ctxUsed: Number(u.ctxUsed) || 0, ctxLimit: Number(u.ctxLimit) || 0, costUsd: typeof u.costUsd === 'number' ? u.costUsd : null, at: u.at })),
+    // Every account Radar tracks (Claude, Codex, agy sign-ins); inTmux = an AI is running on it in tmux.
+    accounts: readCache().map(a => ({ cli: a.cli, account: a.account, inTmux: !!a.inTmux, at: a.at || 0, limits: (a.limits || []).map(l => ({ name: l.name, pct: Number(l.pct) || 0, resetsAt: toMs(l.resetsAt) })) })),
     updatedAt: list[0]?.at || 0,
   }
 }
