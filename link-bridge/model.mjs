@@ -117,7 +117,7 @@ export function agyLogForStart(logNames, startMs) {
 const agyLogCache = new Map() // pid -> log path
 
 async function agyLogFile(pid, home) {
-  if (agyLogCache.has(pid)) return agyLogCache.get(pid)
+  if (agyLogCache.has(pid) && fs.existsSync(agyLogCache.get(pid))) return agyLogCache.get(pid)
   const dir = path.join(home, '.gemini', 'antigravity-cli', 'log')
   let file = ''
   const start = Date.parse((await run('ps', ['-o', 'lstart=', '-p', String(pid)])).trim())
@@ -152,7 +152,7 @@ async function codexModel(pid, pane, home) {
   }
   if (pid) {
     const args = (await run('ps', ['-o', 'args=', '-p', String(pid)])).trim()
-    const m = args.match(/(?:--model|-m)[ =](\S+)/)
+    const m = args.match(/(?:^|\s)(?:--model|-m)[ =](\S+)/)
     if (m) return m[1]
   }
   if (!pid) return ''

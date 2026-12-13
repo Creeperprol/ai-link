@@ -516,7 +516,7 @@ const BRIDGE_SCRIPT = [
   '  printf \'%s\\t\' "${et:-00:00}"; cat "$f"; echo',
   'done',
   "echo '#PROCS'",
-  `ps -axo tty=,pid=,comm= | awk '$1 != "??" && $1 != "-" { n = split($3, a, "/"); print $1, $2, a[n] }' | grep -E ' (codex|agy|qwen|gemini)$' | while read tty pid name; do`,
+  `ps -axo tty=,pid=,comm= | awk '$1 != "??" && $1 != "-" { n = split($3, a, "/"); c = a[n]; sub(/-real$/, "", c); print $1, $2, c }' | grep -E ' (codex|agy|qwen|gemini)$' | while read tty pid name; do`,
   `  cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)`,
   `  printf '%s\\t%s\\t%s\\t%s\\n' "$name" "$tty" "$pid" "$cwd"`,
   'done',
@@ -645,7 +645,7 @@ async function runOnWorkers($: any, who: Me, target: string, line: string): Prom
   const parsed = parseWorkerCommand(line)
   if (!parsed) return `Not allowed. Allowed commands: ${[...WORKER_COMMANDS].map(c => '/' + c).join(', ')}.`
   const peers = await listPeers($, who.id)
-  const matches = target === 'all' ? peers : pick(peers, target)
+  const matches = target === 'all' ? await workersOnly($, peers) : pick(peers, target)
   if (matches.length === 0) return `No session matches "${target}". Try /sessions.`
   if (target !== 'all' && matches.length > 1) return `"${target}" is ambiguous: ${matches.map(p => p.name).join(', ')}`
   const out: string[] = []
@@ -1062,7 +1062,7 @@ export const register: Register = (on, options) => {
     }
     const script = [
       'cwd="$1"; shift',
-      'for p in "$HOME/Projects/ai-link/link-bridge/picker.sh" "$HOME/Desktop/Projects/ai-link/link-bridge/picker.sh"; do',
+      'for p in "$HOME/.claude/mods/ai-link/link-bridge/picker.sh" "$HOME/Projects/ai-link/link-bridge/picker.sh" "$HOME/Desktop/Projects/ai-link/link-bridge/picker.sh"; do',
       '  if [ -x "$p" ]; then "$p" -d "$cwd" "$@"; exit $?; fi',
       'done',
       'echo "picker.sh not found" >&2; exit 1',
@@ -1419,7 +1419,7 @@ export const register: Register = (on, options) => {
             label="Session picker"
             onPress={async () => {
               const cwd = (await $.session.cwd()) || '.'
-              const script = 'for p in "$HOME/Projects/ai-link/link-bridge/picker.sh" "$HOME/Desktop/Projects/ai-link/link-bridge/picker.sh"; do if [ -x "$p" ]; then "$p" -d "$1"; exit $?; fi; done; exit 1'
+              const script = 'for p in "$HOME/.claude/mods/ai-link/link-bridge/picker.sh" "$HOME/Projects/ai-link/link-bridge/picker.sh" "$HOME/Desktop/Projects/ai-link/link-bridge/picker.sh"; do if [ -x "$p" ]; then "$p" -d "$1"; exit $?; fi; done; exit 1'
               const r = await $.process.run(['sh', '-c', script, 'sh', cwd])
               if (r.exitCode !== 0) $.ui.toast('Could not open session picker')
             }}

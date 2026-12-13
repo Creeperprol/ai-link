@@ -15,6 +15,20 @@ const run = (cmd, args, timeout = 5000) =>
   })
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
 const readText = f => { try { return fs.readFileSync(f, 'utf8') } catch { return '' } }
+const readHead = (f, bytes = 4096) => {
+  try {
+    const fd = fs.openSync(f, 'r')
+    try {
+      const buf = Buffer.alloc(bytes)
+      const n = fs.readSync(fd, buf, 0, bytes, 0)
+      return buf.toString('utf8', 0, n)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return ''
+  }
+}
 
 const MAX_TOOL_ARG = 120
 const oneLine = s => String(s ?? '').replace(/\s+/g, ' ').trim()
@@ -113,11 +127,15 @@ const screenKeys = screen => String(screen || '').split('\n').map(l => l.replace
 
 async function codexTranscript(pid, pane, home) {
   let file = codexCache.get(pid) || ''
+  if (file && !fs.existsSync(file)) { codexCache.delete(pid); file = '' }
   if (!file) {
     const start = Date.parse((await run('ps', ['-o', 'lstart=', '-p', String(pid)])).trim())
     if (!Number.isFinite(start)) return ''
     const root = path.join(home, '.codex', 'sessions')
-    const days = [0, 1].map(n => new Date(Date.now() - n * 864e5)).map(d => path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')))
+    const days = [...new Set([Date.now(), Date.now() - 864e5, start, start + 864e5].map(t => {
+      const d = new Date(t)
+      return path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'))
+    }))]
     const candidates = []
     for (const dir of days) {
       let names = []
@@ -125,7 +143,7 @@ async function codexTranscript(pid, pane, home) {
       for (const n of names) {
         if (!n.endsWith('.jsonl')) continue
         const f = path.join(dir, n)
-        const first = readText(f).split('\n', 1)[0]
+        const first = readHead(f).split('\n', 1)[0]
         let t = NaN
         try { t = Date.parse(JSON.parse(first)?.payload?.timestamp) } catch { /* not a rollout */ }
         if (Number.isFinite(t) && t >= start - 5000) candidates.push(f)

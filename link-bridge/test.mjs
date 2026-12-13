@@ -44,10 +44,11 @@ const start = (cli, name, extra = {}) => {
   }
 }
 
-test('sessions of different CLIs find each other, hand out work and report back', async () => {
+test('sessions of different CLIs find each other, hand out work and report back', async t => {
   const host = start('claude', 'boss')
   const codex = start('codex', 'coder')
   const qwen = start('qwen', 'quinn')
+  t.after(() => { host.stop(); codex.stop(); qwen.stop() })
   for (const s of [host, codex, qwen]) {
     const r = await s.init()
     assert.equal(r.result.serverInfo.name, 'link-bridge')
@@ -119,9 +120,10 @@ test('sessions of different CLIs find each other, hand out work and report back'
   codex.stop()
 })
 
-test('an Antigravity (agy) session takes a task from a Claude host and reports back', async () => {
+test('an Antigravity (agy) session takes a task from a Claude host and reports back', async t => {
   const host = start('claude', 'boss2')
   const agy = start('agy', 'agy-worker-1')
+  t.after(() => { host.stop(); agy.stop() })
   for (const s of [host, agy]) await s.init()
   await new Promise(r => setTimeout(r, 300))
   assert.match((await host.tool('link_peers')).text, /agy-worker-1\s+\[agy\]/)
@@ -184,12 +186,14 @@ test('codex-agent.sh checks its arguments and offers no dangerous sandbox', asyn
   assert.equal(run('-d', '/no/such/folder', 'x').status, 2)
 })
 
-test('default session names are <cli>-<id>, with no folder or user name in them', async () => {
+test('default session names are <cli>-<id>, with no folder or user name in them', async t => {
   const mk = (cli, cwd) => spawn('node', [SERVER], { cwd, env: { ...process.env, LINK_HOME: HOME, LINK_CLI: cli, LINK_NAME: '', LINK_PANE: `%${++paneSeq}` }, stdio: ['pipe', 'pipe', 'inherit'] })
   const watcher = start('claude', 'watcher')
+  let a, b
+  t.after(() => { a?.kill(); b?.kill(); watcher.stop() })
   await watcher.init()
-  const a = mk('claude', os.homedir())
-  const b = mk('codex', os.tmpdir())
+  a = mk('claude', os.homedir())
+  b = mk('codex', os.tmpdir())
   await new Promise(r => setTimeout(r, 600))
   const seen = (await watcher.tool('link_peers')).text
   assert.match(seen, /claude-[0-9a-f]{4}\s+\[claude\]/)
@@ -200,12 +204,13 @@ test('default session names are <cli>-<id>, with no folder or user name in them'
   watcher.stop()
 })
 
-test('push delivery types tasks and results into the prompt, so no link_inbox polling is needed', async () => {
+test('push delivery types tasks and results into the prompt, so no link_inbox polling is needed', async t => {
   const log = path.join(HOME, 'wake.log')
   const wake = tty => ({ LINK_WAKE: '1', LINK_WAKE_LOG: log, LINK_TTY: tty, LINK_PANE: '', LINK_TMUX_ONLY: '0', LINK_WAKE_GAP_MS: '10' })
   const host = start('claude', 'pushboss', wake('ttys901'))
   const worker = start('codex', 'pushworker', wake('ttys902'))
   const quiet = start('agy', 'pushquiet', wake(''))
+  t.after(() => { for (const s of [host, worker, quiet]) s.stop() })
   for (const s of [host, worker, quiet]) await s.init()
   await new Promise(r => setTimeout(r, 300))
   await host.tool('link_host', { on: true })
@@ -295,12 +300,13 @@ test('lan.mjs links two machines: peers, messages, tasks and results cross, unsi
   }
 })
 
-test('listen.mjs (a Claude Code hook) hands a waiting message to the session of its own window and exits 2; install is reversible', async () => {
+test('listen.mjs (a Claude Code hook) hands a waiting message to the session of its own window and exits 2; install is reversible', async t => {
   const { spawnSync } = await import('node:child_process')
   const LISTEN = new URL('./listen.mjs', import.meta.url).pathname
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-'))
   // LINK_TTY '' : a window nothing can type into, like Windows Terminal.
   const s = start('claude', 'win', { LINK_HOME: home, LINK_TTY: '' })
+  t.after(() => s.stop())
   await s.init()
   const me = await (async () => {
     for (let i = 0; i < 50; i++) {
@@ -346,12 +352,13 @@ test('listen.mjs (a Claude Code hook) hands a waiting message to the session of 
   assert.deepEqual(j, { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } })
 })
 
-test('link_peers lists AI sessions in other panes of the same tmux window that have not joined', async () => {
+test('link_peers lists AI sessions in other panes of the same tmux window that have not joined', async t => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'win-'))
   fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 })
   const fake = spawn(path.join(bin, 'codex'), [], { stdio: 'ignore' })
   fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\necho "%1 $$"\necho "%7 ${fake.pid}"\n`, { mode: 0o755 })
   const a = start('claude', 'win-a', { LINK_PANE: '%1', PATH: `${bin}:${process.env.PATH}` })
+  t.after(() => { fake.kill(); a.stop() })
   await a.init()
   const r = await a.tool('link_peers')
   fake.kill()
@@ -710,11 +717,12 @@ test('picker.mjs discovers past Claude, Codex and agy sessions and resumes/conti
   }
 })
 
-test('link-bridge uses only tmux AI peers by default unless include_non_tmux is explicitly requested', async () => {
+test('link-bridge uses only tmux AI peers by default unless include_non_tmux is explicitly requested', async t => {
   const tmuxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'link-tmux-only-'))
   const host = start('claude', 'tmux-host', { LINK_HOME: tmuxHome, LINK_PANE: '%10' })
   const tmuxWorker = start('agy', 'tmux-agy', { LINK_HOME: tmuxHome, LINK_PANE: '%11' })
   const looseWorker = start('codex', 'loose-worker', { LINK_HOME: tmuxHome, LINK_PANE: '', LINK_TTY: 'ttys888' })
+  t.after(() => { for (const s of [host, tmuxWorker, looseWorker]) s.stop() })
   for (const s of [host, tmuxWorker, looseWorker]) await s.init()
   await new Promise(r => setTimeout(r, 300))
 
@@ -1033,4 +1041,67 @@ test('accounts.mjs: usage per account, tmux accounts first, others fold', async 
   const t2 = strip(render(st, 42, 200).text)
   assert.ok(t2.includes('claude·2') && t2.includes('codex·work') && t2.includes('hide other accounts'))
   assert.ok(t2.split('\n').every(l => l.length <= 42))
+})
+
+test('regression fixes: server, cloud-agent, room, radar, picker, notify, width, tmux-open', async t => {
+  // server.mjs: LINK_PANE="" overrides TMUX_PANE, LAN name@machine matching, and failed tmux keeps inbox
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-srv-'))
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-bin-'))
+  fs.writeFileSync(path.join(bin, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const s1 = start('claude', 'reg-host', { LINK_HOME: h, LINK_PANE: '', TMUX_PANE: '%99', LINK_TMUX_ONLY: '0', LINK_TTY: '' })
+  const s2 = start('codex', 'reg-fail', { LINK_HOME: h, LINK_PANE: '%77', LINK_WAKE: '1', LINK_TTY: '', PATH: `${bin}:${process.env.PATH}` })
+  t.after(() => { s1.stop(); s2.stop() })
+  await s1.init()
+  await s2.init()
+  await new Promise(r => setTimeout(r, 200))
+  assert.doesNotMatch((await s2.tool('link_peers')).text, /tmux:%99/)
+  await s1.tool('link_tell', { to: 'reg-fail', text: 'keep me' })
+  await new Promise(r => setTimeout(r, 200))
+  assert.match((await s2.tool('link_inbox')).text, /keep me/)
+
+  const remoteId = '11111111-2222-3333-4444-555555555555'
+  fs.writeFileSync(path.join(h, 'peers', `${remoteId}.json`), JSON.stringify({ id: remoteId, name: 'boss', cli: 'claude', cwd: '/w', remote: true, machine: 'Air', pid: 0, seen: Date.now() }))
+  assert.match((await s1.tool('link_tell', { to: 'boss@Air', text: 'hi lan' })).text, /Sent to boss/)
+
+  // cloud-agent.mjs: safe to import without ~/.ai-link/cloud.json
+  const ca = await import('./cloud-agent.mjs')
+  assert.deepEqual(ca.parseSpawn('agy:2'), { cli: 'agy', account: '2' })
+  assert.deepEqual(ca.parseSpawn('claude:main'), { cli: 'claude', account: '' })
+  assert.equal(ca.parseSpawn('bogus'), null)
+  assert.match(ca.sessionCommand({ cli: 'codex', account: '2' }), /codex 2/)
+
+  // room.mjs: NO-GO summary has no "undefined", and small height keeps footer
+  const { drawRoom } = await import('./room.mjs')
+  const rDone = drawRoom({ id: 'r1', mode: 'review', topic: 't', members: [{ name: 'a', cli: 'claude', pane: '%1' }], status: 'done', plan: '/o/r.md', summary: 'Decision: NO-GO\nBlocker', transcript: '' }, 40, 20)
+  assert.ok(!rDone.some(l => l.includes('undefined')))
+  const rTiny = drawRoom({ id: 'r1', mode: 'discuss', topic: 't', members: [{ name: 'a', cli: 'claude', pane: '%1' }], status: 'talking', transcript: '- **a:** line1\n- **a:** line2\n' }, 40, 19)
+  assert.equal(rTiny.length, 19)
+  assert.ok(rTiny.at(-1).includes('q leave'))
+
+  // radar.mjs: AI_CMD matches agy-real and numeric resetsAt never renders NaNd
+  const { AI_CMD, render } = await import('./radar.mjs')
+  assert.ok(AI_CMD.test('agy-real'))
+  const rad = render({ crew: [], tasks: [], usage: [], relay: {}, lan: { machines: [] }, accounts: [{ cli: 'claude', account: 'main', inTmux: true, limits: [{ name: 'wk', pct: 100, resetsAt: '9999999999' }] }] }, 40, 40, 1000)
+  assert.doesNotMatch(rad.text, /NaNd/)
+
+  // picker.mjs: Codex $TMUX_PANE is not double-escaped
+  const { resumeCommandFor, continueCommandFor } = await import('./picker.mjs')
+  assert.ok(resumeCommandFor('codex', '22222222-2222-2222-2222-222222222222').includes('LINK_PANE=\\"$TMUX_PANE\\"'))
+  assert.ok(!resumeCommandFor('codex', '22222222-2222-2222-2222-222222222222').includes('\\$TMUX_PANE'))
+  assert.ok(continueCommandFor('codex').includes('LINK_PANE=\\"$TMUX_PANE\\"'))
+
+  // notify.mjs: single quotes in where are safely quoted
+  const { buildNotification } = await import('./notify.mjs')
+  const n = buildNotification({ cli: 'claude', name: 'c', state: 'idle', pane: '%1', where: "a'b:0" })
+  assert.ok(n.jump.includes("'a'\\''b:0'"))
+
+  // width.mjs: cutCells(s, 0) returns ''
+  const { cutCells } = await import('./width.mjs')
+  assert.equal(cutCells('abc', 0), '')
+
+  // tmux-open.sh: --dry-run succeeds with TMUX_PANE unset
+  const { spawnSync } = await import('node:child_process')
+  const tmuxOpen = new URL('./tmux-open.sh', import.meta.url).pathname
+  const env = { ...process.env }; delete env.TMUX_PANE
+  assert.equal(spawnSync('bash', [tmuxOpen, '--dry-run'], { env, encoding: 'utf8' }).status, 0)
 })

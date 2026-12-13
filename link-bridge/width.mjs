@@ -21,6 +21,7 @@ export const strWidth = s => { let n = 0; for (const ch of stripAnsi(s)) n += ch
 
 // Cut a string (ANSI codes kept) to at most w cells, ending in "…" when it was cut.
 export function cutCells(s, w) {
+  if (w <= 0) return ''
   s = String(s)
   if (strWidth(s) <= w) return s
   let out = '', seen = 0

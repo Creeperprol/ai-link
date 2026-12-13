@@ -1351,3 +1351,18 @@ test('peers and assign use only tmux AI sessions by default unless include_non_t
   const assignExplicit = JSON.stringify(await $.tool.call({ tool: 'mcp__ai-link__assign', worker: 'worker-loose', task: 'hi', include_non_tmux: true } as any))
   expect(assignExplicit).toContain('sent to worker-loose')
 })
+
+test('/run all skips another host session', async ($, on) => {
+  const sent: any[] = []
+  const store = new Map<string, unknown>([
+    ['hosts', [{ id: 'bbbb2222-0000', name: 'other-host' }]],
+    ['peer:bbbb2222-0000', { ...OTHER, name: 'other-host' }],
+    ['peer:cccc3333-0000', OTHER2],
+  ])
+  stand(on, sent, store)
+  await $.session.start({ source: 'startup', cwd: '/work/me' } as any)
+  await run($, 'host', '')
+  await run($, 'run', 'all /clear')
+  expect(sent).toHaveLength(1)
+  expect(JSON.stringify(sent[0].to)).toContain('cccc3333-0000')
+})

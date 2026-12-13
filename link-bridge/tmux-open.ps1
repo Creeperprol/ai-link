@@ -38,7 +38,7 @@ function PaneCommand([int]$i) {
   $pre = "`$env:LINK_PANE = if (`$env:TMUX_PANE) { `$env:TMUX_PANE } else { (tmux display-message -p '#{pane_id}') }; `$env:LINK_CLI = '$cli'; `$env:LINK_NAME = '$cli-$i'; "
   switch ($cli) {
     'claude' { $run = 'claude' }
-    'codex' { $run = "codex -c 'mcp_servers.link.env.LINK_NAME=`"codex-$i`"'" }
+    'codex' { $run = "codex -c 'mcp_servers.link.env.LINK_NAME=`"codex-$i`"' -c `"mcp_servers.link.env.LINK_PANE=\`"`$env:LINK_PANE\`"`"" }
     'agy' { $run = 'agy --dangerously-skip-permissions' }
     default { $run = '' }
   }

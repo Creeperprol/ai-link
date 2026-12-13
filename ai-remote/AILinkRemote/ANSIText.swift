@@ -129,7 +129,9 @@ enum ANSIText {
                 } else if k + 4 < codes.count, codes[k + 1] == 2 {
                     color = rgb(codes[k + 2], codes[k + 3], codes[k + 4]); k += 4
                 }
-                if code == 38 { style.fg = color } else { style.bg = color }
+                if let color {
+                    if code == 38 { style.fg = color } else { style.bg = color }
+                }
             default: break
             }
             k += 1
@@ -137,7 +139,7 @@ enum ANSIText {
     }
 
     private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color {
-        Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+        Color(red: Double(max(0, min(255, r))) / 255, green: Double(max(0, min(255, g))) / 255, blue: Double(max(0, min(255, b))) / 255)
     }
 
     /// The 16 base colors (a bright, readable-on-black variant of the xterm palette).

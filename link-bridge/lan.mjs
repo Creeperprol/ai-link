@@ -271,19 +271,23 @@ const forward = async () => {
   }
 }
 
+sock.on('error', e => {
+  console.error(`link lan: ${e.message}`)
+  process.exit(1)
+})
 sock.bind(UDP_PORT, () => {
   sock.setBroadcast(true)
   server.listen(HTTP_PORT, () => {
     console.log(`link lan: ${MACHINE} on UDP ${UDP_PORT} / HTTP ${HTTP_PORT}. Sessions on other machines with the same key appear in link_peers.`)
     announce()
+    setInterval(announce, ANNOUNCE_MS)
+    setInterval(forward, 500)
   })
 })
 server.on('error', e => {
   console.error(`link lan: ${e.message}`)
   process.exit(1)
 })
-setInterval(announce, ANNOUNCE_MS)
-setInterval(forward, 500)
 
 const bye = () => {
   for (const f of fs.readdirSync(dir('peers'))) {

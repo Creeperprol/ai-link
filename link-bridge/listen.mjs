@@ -125,6 +125,7 @@ const show = m => {
 
 const box = dir('inbox', me.id)
 for (;;) {
+  if (Number(readJson(lock)) !== process.pid) process.exit(0)
   const peer = readJson(dir('peers', `${me.id}.json`))
   if (!peer || !alive(peer.pid)) process.exit(0) // the session ended
   const typeable = !!(peer.tty || peer.pane)
@@ -141,7 +142,7 @@ for (;;) {
       continue
     }
     if (typeable && age < TYPED_GRACE_MS) continue
-    if (m.via === 'lan' && m.kind === 'task' && age < 1_500) continue // let server.mjs note the task first, so link_report finds its host
+    if (m.via === 'lan' && (m.kind === 'task' || m.kind === 'result') && age < 1_500) continue // let server.mjs note the task/result first
     fs.rmSync(file, { force: true })
     out.push(show(m))
   }

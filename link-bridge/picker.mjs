@@ -420,8 +420,9 @@ export async function probeSystem() {
     const [, pidStr, ppidStr, ttyRaw, etimeStr, commRaw, argsRaw = ''] = m
     const pid = Number(pidStr)
     const tty = ttyRaw === '??' || ttyRaw === '-' ? '' : ttyRaw.replace(/^\/dev\//, '')
-    // agy runs as agy-real behind its wrapper; count it as agy.
-    const comm = path.basename(commRaw).toLowerCase().replace(/-real$/, '')
+    // agy runs as agy-real behind its wrapper; count it as agy. Claude Code's binary is its version.
+    const rawComm = path.basename(commRaw).toLowerCase().replace(/-real$/, '')
+    const comm = /^\d+(\.\d+)+$/.test(rawComm) ? 'claude' : rawComm
     etimes.set(pid, parseEtime(etimeStr))
     kids.set(ppidStr, [...(kids.get(ppidStr) || []), pidStr])
     procInfo.set(pidStr, { pid, tty, comm, args: argsRaw })
@@ -459,8 +460,9 @@ export async function probeSystem() {
       const todo = [panePid]
       let detectedCli = ''
       let detectedPid = 0
-      // Another picker's sidebar pane is a controller, not a session: never list it.
-      if (/\bpicker\.mjs\b/.test(procInfo.get(panePid)?.args || '')) continue
+      // Another picker/radar/room sidebar pane is a controller, not a session: never list it.
+      const isSidebar = pid => /\b(picker|radar|room)\.mjs\b/.test(procInfo.get(pid)?.args || '')
+      if (isSidebar(panePid) || (kids.get(panePid) || []).some(isSidebar)) continue
       for (let i = 0; i < todo.length && i < 200; i++) {
         const cur = todo[i]
         const info = procInfo.get(cur)
@@ -849,7 +851,7 @@ export function resumeCommandFor(cli, sessionId, dir = '') {
   }
   if (c === 'codex') {
     const cdArg = dir ? `-C ${shq(dir)} ` : ''
-    return `codex resume ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\\"\\$TMUX_PANE\\\"" ${shq(sessionId)}`
+    return `codex resume ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\"" ${shq(sessionId)}`
   }
   if (c === 'agy') {
     return `LINK_CLI=agy LINK_NAME=${tag} agy --resume ${shq(sessionId)}`
@@ -865,7 +867,7 @@ export function continueCommandFor(cli, dir = '') {
   }
   if (c === 'codex') {
     const cdArg = dir ? `-C ${shq(dir)} ` : ''
-    return `codex resume --last ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\\"\\$TMUX_PANE\\\""`
+    return `codex resume --last ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""`
   }
   if (c === 'agy') {
     return `LINK_CLI=agy LINK_NAME=${tag} agy --continue`
@@ -981,7 +983,7 @@ async function spawnNewCli(cli, opts = {}) {
   const cmd = cli === 'claude'
     ? `${CLAUDE_CLEAN_ENV} LINK_CLI=claude LINK_NAME=${tag} claude`
     : cli === 'codex'
-      ? `codex -C ${shq(dir)} -c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\\"\\$TMUX_PANE\\\""`
+      ? `codex -C ${shq(dir)} -c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""`
       : `LINK_CLI=agy LINK_NAME=${tag} agy`
   return launchCliCommand(cmd, { ...opts, dir, label: tag })
 }
@@ -1577,7 +1579,7 @@ export function renderSidebar({ groups = [], selectedIndex = 0, width = 32, heig
   const statusLine = status
     ? `${ANSI.bgBar}${ANSI.bold}${ANSI.yellow}${padRight(statusText, cols)}${ANSI.reset}`
     : `${ANSI.bgBar}${ANSI.muted}${padRight(statusText, cols)}${ANSI.reset}`
-  const helpLine = `${ANSI.bgBar}${ANSI.gray}${padRight(` ${clip('h:+H v:+V [/]:sz a/c/x q', cols - 2)}`, cols)}${ANSI.reset}`
+  const helpLine = `${ANSI.bgBar}${ANSI.gray}${padRight(` ${clip('s:+H v:+V [/]:sz a/c/x q', cols - 2)}`, cols)}${ANSI.reset}`
 
   const screen = renderPositionedScreen(
     [...headerLines, ...renderedBody, `${ANSI.subtle}${'─'.repeat(cols)}${ANSI.reset}`, statusLine, helpLine],
@@ -1602,7 +1604,8 @@ async function main() {
   const selfPane = process.env.TMUX_PANE || ''
   let includePast = !hasFlag('--live-only')
   const pastLimitRaw = flagVal('--past-limit')
-  const pastLimit = pastLimitRaw ? Math.max(0, Number(pastLimitRaw)) : Infinity
+  const pastLimitNum = Number(pastLimitRaw)
+  const pastLimit = pastLimitRaw && Number.isFinite(pastLimitNum) ? Math.max(0, pastLimitNum) : Infinity
 
   let tmuxSession = ''
   if (tmuxSidebar && selfPane) {
@@ -1830,6 +1833,7 @@ async function main() {
   process.stdin.setEncoding('utf8')
 
   process.stdin.on('data', async chunk => {
+    try {
     // SGR mouse event: \x1b[<button;col;rowM (press) or m (release)
     const mouseRe = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g
     let m
@@ -1953,6 +1957,7 @@ async function main() {
       status = res.message
       await refresh()
     }
+    } catch {}
   })
 
   await refresh()

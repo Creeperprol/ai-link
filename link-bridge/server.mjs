@@ -26,7 +26,7 @@ const WAKE = process.env.LINK_WAKE !== '0'
 const WAKE_LOG = process.env.LINK_WAKE_LOG || ''
 const WAKE_GAP_MS = Number(process.env.LINK_WAKE_GAP_MS) || 1000 // text first, Enter a moment later: Codex treats fast Enter as part of a paste
 // Codex starts MCP servers from its shared app-server daemon: no terminal and no TMUX_PANE, so link-grid.sh passes LINK_PANE explicitly.
-const PANE = process.env.LINK_PANE || process.env.TMUX_PANE || ''
+const PANE = process.env.LINK_PANE ?? process.env.TMUX_PANE ?? ''
 let myTty = process.env.LINK_TTY ?? (() => {
   try {
     const t = execFileSync('ps', ['-o', 'tty=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim()
@@ -97,9 +97,10 @@ const scopedPeers = (includeNonTmux = false) => {
 
 const pick = (list, q) => {
   const w = String(q).toLowerCase()
-  const exact = list.filter(p => p.name.toLowerCase() === w || p.id === q)
+  const label = p => (p.remote && p.machine ? `${p.name}@${p.machine}`.toLowerCase() : '')
+  const exact = list.filter(p => p.name.toLowerCase() === w || label(p) === w || p.id === q)
   if (exact.length) return exact
-  return list.filter(p => p.name.toLowerCase().startsWith(w) || p.id.startsWith(q))
+  return list.filter(p => p.name.toLowerCase().startsWith(w) || label(p).startsWith(w) || p.id.startsWith(q))
 }
 
 // Several sessions can host at once; only hosts whose session is still running count.
@@ -128,6 +129,7 @@ const typed = m => {
   return `[link MESSAGE from "${m.fromName}"] ${oneLine(m.text)} (To answer, call link_tell with to "${m.fromName}"; text you only write in your chat is never sent back.)`
 }
 const run = (cmd, args) => new Promise(resolve => execFile(cmd, args, { timeout: 15_000 }, (err, out) => resolve(err ? '' : String(out).trim())))
+const runOk = (cmd, args) => new Promise(resolve => execFile(cmd, args, { timeout: 15_000 }, err => resolve(!err)))
 // AI sessions in the other panes of my tmux window, found by their process tree, whether or not they joined link.
 const AI_CLI = /^(claude|codex|agy|qwen|gemini)$/
 const windowAis = async () => {
@@ -147,9 +149,9 @@ const windowAis = async () => {
     const todo = [pid]
     for (let i = 0; i < todo.length && i < 200; i++) {
       todo.push(...(kids.get(todo[i]) || []))
-      const toks = (cmd.get(todo[i]) || '').split(/\s+/).slice(0, 2).map(t => path.basename(t))
-      const hit = toks.find(t => AI_CLI.test(t))
-      if (hit) { found.push({ pane, cli: hit }); break }
+      const toks = (cmd.get(todo[i]) || '').split(/\s+/).slice(0, 2).map(t => path.basename(t).toLowerCase().replace(/-real$/, ''))
+      const hit = toks.find(t => AI_CLI.test(t) || /^\d+(\.\d+)+$/.test(t))
+      if (hit) { found.push({ pane, cli: /^\d+(\.\d+)+$/.test(hit) ? 'claude' : hit }); break }
     }
   }
   return found
@@ -179,10 +181,9 @@ const typeInto = async (peer, line) => {
     return true
   }
   if (peer.pane) {
-    const a = await run('tmux', ['send-keys', '-t', peer.pane, '-l', '--', line])
-    if (a === '') {
+    if (await runOk('tmux', ['send-keys', '-t', peer.pane, '-l', '--', line])) {
       await sleep(WAKE_GAP_MS)
-      return (await run('tmux', ['send-keys', '-t', peer.pane, 'Enter'])) === ''
+      return await runOk('tmux', ['send-keys', '-t', peer.pane, 'Enter'])
     }
   }
   if (peer.tty && peer.tty.startsWith('win:') && process.platform === 'win32') {

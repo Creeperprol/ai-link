@@ -30,7 +30,7 @@ export function parseResult(md) {
     const f = l.match(/^[-*]?\s*file:\s*(.+)$/i)
     const u = l.match(/^[-*]?\s*url:\s*(\S+)/i)
     if (f) files.push(f[1].trim().replace(/^`|`$/g, '').replace(/^~(?=\/)/, os.homedir()))
-    else if (u) urls.push(u[1].trim())
+    else if (u) urls.push(u[1].trim().replace(/^[`<]+|[`>]+$/g, ''))
     else if (!summary) summary = l.replace(/^#+\s*/, '')
     else notes.push(l)
   }
@@ -88,6 +88,7 @@ export class TaskStore {
 
   save() {
     this.tasks = this.tasks.slice(-KEEP)
+    fs.mkdirSync(path.dirname(this.file), { recursive: true })
     const tmp = `${this.file}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(this.tasks))
     fs.renameSync(tmp, this.file)

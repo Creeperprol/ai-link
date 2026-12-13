@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { chatText, chunkText } from './chat.mjs'
 import { hostIds } from './hosts.mjs'
 import { paneState, readUsage } from './radar.mjs'
@@ -13,21 +14,16 @@ import { readCache } from './accounts.mjs'
 import { TaskStore, RESULTS_DIR, taskPrompt, pickWorker } from './remote-tasks.mjs'
 
 const HOME = path.join(os.homedir(), '.ai-link')
-const cfg = JSON.parse(fs.readFileSync(process.env.LINK_CLOUD_CONFIG || path.join(HOME, 'cloud.json'), 'utf8'))
-const BASE = String(cfg.url).replace(/\/+$/, '')
 const INTERVAL = Number(process.env.LINK_CLOUD_INTERVAL_MS) || 3000
 const MACHINE = os.hostname()
-const MID = (() => {
-  try { return fs.readFileSync(path.join(HOME, 'lan-id'), 'utf8').trim() } catch { return MACHINE }
-})()
+const CLIS = { claude: 'claude', codex: 'codex', agy: 'agy' }
 
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 8000 }, (e, out) => res(e ? null : out)))
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
-const store = new TaskStore()
-fs.mkdirSync(RESULTS_DIR, { recursive: true })
+let store = new TaskStore()
 const hashes = new Map()
 
 // Last lines of a session's pane, plain text, for the app's grid squares and finished-task previews.
@@ -62,9 +58,12 @@ export const sessionCommand = ({ cli, account }) => {
   const extra = cli === 'codex' ? ` -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""` : ''
   return `zsh -ic 'LINK_CLI=${cli} ${CLIS[cli]}${account ? ` ${account}` : ''}${extra}'`
 }
-// Open it in the tmux session "main" (the one with Radar) when there is one, else in any session.
+// Open it in the tmux session "main" (the one with Radar) when there is one, else in any session, or create "main".
 const openInTmux = async spec => {
   const sessions = String(await run('tmux', ['list-sessions', '-F', '#{session_name}']) || '').split('\n').filter(Boolean)
+  if (sessions.length === 0) {
+    return ((await run('tmux', ['new-session', '-d', '-s', 'main', '-P', '-F', '#{pane_id}', '-c', os.homedir(), sessionCommand(spec)])) || '').trim()
+  }
   const target = sessions.includes('main') ? ['-t', 'main:'] : []
   return ((await run('tmux', ['new-window', '-d', ...target, '-P', '-F', '#{pane_id}', '-c', os.homedir(), sessionCommand(spec)])) || '').trim()
 }
@@ -104,17 +103,17 @@ const toMs = v => {
 const usageSummary = () => {
   const list = readUsage()
   const limits = list.find(u => u.rateLimits && Object.keys(u.rateLimits).length)?.rateLimits || {}
+  const accounts = readCache().map(a => ({ cli: a.cli, account: a.account, inTmux: !!a.inTmux, at: a.at || 0, limits: (a.limits || []).map(l => ({ name: l.name, pct: Number(l.pct) || 0, resetsAt: toMs(l.resetsAt), ...(l.group ? { group: l.group } : {}), ...(l.off ? { off: true } : {}) })) }))
   return {
     limits: Object.entries(limits).map(([kind, v]) => ({ kind, percentUsed: Number(v?.pct) || 0, resetsAt: toMs(v?.resetsAt) })),
     sessions: list.slice(0, 12).map(u => ({ id: u.id, name: u.name || String(u.id).slice(0, 8), model: u.model || '', effort: u.effort || '', ctxPct: Number(u.ctxPct) || 0, ctxUsed: Number(u.ctxUsed) || 0, ctxLimit: Number(u.ctxLimit) || 0, costUsd: typeof u.costUsd === 'number' ? u.costUsd : null, at: u.at })),
     // Every account Radar tracks (Claude, Codex, agy sign-ins); inTmux = an AI is running on it in tmux.
-    accounts: readCache().map(a => ({ cli: a.cli, account: a.account, inTmux: !!a.inTmux, at: a.at || 0, limits: (a.limits || []).map(l => ({ name: l.name, pct: Number(l.pct) || 0, resetsAt: toMs(l.resetsAt) })) })),
-    updatedAt: list[0]?.at || 0,
+    accounts,
+    updatedAt: list[0]?.at || Math.max(0, ...accounts.map(a => a.at || 0)),
   }
 }
 
 const KEYS = { enter: ['Enter'], esc: ['Escape'], 'ctrl-c': ['C-c'], up: ['Up'], down: ['Down'], yes: ['-l', 'y', ';', 'Enter'] }
-const CLIS = { claude: 'claude', codex: 'codex', agy: 'agy' }
 
 const localPeers = () => {
   const dir = path.join(HOME, 'peers')
@@ -154,7 +153,7 @@ end run`
 const typeInto = async (peer, text) => {
   if (peer.pane) {
     if ((await run('tmux', ['send-keys', '-t', peer.pane, '-l', '--', text])) !== null) {
-      await sleep(250)
+      await sleep(peer.cli === 'codex' ? 1000 : 250)
       return (await run('tmux', ['send-keys', '-t', peer.pane, 'Enter'])) !== null
     }
   }
@@ -208,32 +207,51 @@ const capture = async (peers, ids) => {
     if (!p) continue
     const out = p.pane ? await run('tmux', ['capture-pane', '-p', '-e', '-t', p.pane, '-S', '-200']) : null
     // The relay keeps the last 20000 chars; trim on a line break here so it never splits a color code.
-    const trimmed = out && out.length > 19000 ? out.slice(out.indexOf('\n', out.length - 19000) + 1) : out
+    let trimmed = out
+    if (out && out.length > 19000) {
+      const nl = out.indexOf('\n', out.length - 19000)
+      trimmed = nl >= 0 ? out.slice(nl + 1) : out.slice(-19000)
+    }
     panes[id] = trimmed ?? (p.pane ? '(could not read pane)' : 'No tmux pane for this session; run it inside tmux to view it here.')
   }
   return panes
 }
 
-let watch = []
-let failures = 0
-console.log(`link cloud-agent: ${MACHINE} -> ${BASE}`)
-for (;;) {
-  try {
-    const peers = await withLive(localPeers())
-    await store.poll(peers, tailOf)
-    const res = await fetch(`${BASE}/agent/sync`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${cfg.key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ machine: MACHINE, mid: MID, peers: peers.map(({ tty, cliPid, ...rest }) => rest), tasks: store.summary(), usage: usageSummary(), panes: { ...(await capture(peers, watch)), ...store.duePreviews() } }),
-      signal: AbortSignal.timeout(10000),
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const { cmds = [], watch: w = [] } = await res.json()
-    watch = w
-    for (const c of cmds) await handle(c, peers)
-    failures = 0
-  } catch (e) {
-    if (failures++ % 20 === 0) console.error(`link cloud-agent: ${e.message}`)
+async function main() {
+  const cfg = JSON.parse(fs.readFileSync(process.env.LINK_CLOUD_CONFIG || path.join(HOME, 'cloud.json'), 'utf8'))
+  const BASE = String(cfg.url).replace(/\/+$/, '')
+  const MID = (() => {
+    const f = path.join(HOME, 'lan-id')
+    const j = readJson(f)
+    if (typeof j === 'string' && j) return j
+    try { return fs.readFileSync(f, 'utf8').trim() || MACHINE } catch { return MACHINE }
+  })()
+  store = new TaskStore()
+  fs.mkdirSync(RESULTS_DIR, { recursive: true })
+
+  let watch = []
+  let failures = 0
+  console.log(`link cloud-agent: ${MACHINE} -> ${BASE}`)
+  for (;;) {
+    try {
+      const peers = await withLive(localPeers())
+      await store.poll(peers, tailOf)
+      const res = await fetch(`${BASE}/agent/sync`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${cfg.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ machine: MACHINE, mid: MID, peers: peers.map(({ tty, cliPid, ...rest }) => rest), tasks: store.summary(), usage: usageSummary(), panes: { ...(await capture(peers, watch)), ...store.duePreviews() } }),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const { cmds = [], watch: w = [] } = await res.json()
+      watch = w
+      for (const c of cmds) await handle(c, peers)
+      failures = 0
+    } catch (e) {
+      if (failures++ % 20 === 0) console.error(`link cloud-agent: ${e.message}`)
+    }
+    await sleep(Math.min(INTERVAL * (1 + failures), 30000))
   }
-  await sleep(Math.min(INTERVAL * (1 + failures), 30000))
 }
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main()

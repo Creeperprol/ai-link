@@ -75,7 +75,7 @@ cmd_for() {
   case "$cli" in
     term)   echo "" ;;
     claude) echo "env -u TMUX -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_SESSION_ATTENDED -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_ENTRYPOINT -u AI_AGENT COLORTERM=truecolor LINK_CLI=claude LINK_NAME=claude-$idx claude" ;;
-    codex)  echo "codex --dangerously-bypass-approvals-and-sandbox -C '$DIR' -c 'mcp_servers.link.env.LINK_NAME=\"codex-$idx\"' -c \"mcp_servers.link.env.LINK_PANE=\\\"\\$TMUX_PANE\\\"\"" ;;
+    codex)  echo "codex --dangerously-bypass-approvals-and-sandbox -C '$DIR' -c 'mcp_servers.link.env.LINK_NAME=\"codex-$idx\"' -c \"mcp_servers.link.env.LINK_PANE=\\\"\$TMUX_PANE\\\"\"" ;;
     agy)    echo "LINK_CLI=agy LINK_NAME=agy-$idx agy --dangerously-skip-permissions" ;;
   esac
 }
@@ -91,9 +91,9 @@ if [ "$COUNT" -gt 1 ]; then
   if [ "$LAYOUT" = "big" ]; then
     C2="$(cmd_for 2)"
     if [ -n "$C2" ]; then
-      RIGHT=$(tmux split-window -h -t "$MAIN" -p 40 -c "$DIR" -P -F '#{pane_id}' "$C2")
+      RIGHT=$(tmux split-window -h -t "$MAIN" -l 40% -c "$DIR" -P -F '#{pane_id}' "$C2")
     else
-      RIGHT=$(tmux split-window -h -t "$MAIN" -p 40 -c "$DIR" -P -F '#{pane_id}')
+      RIGHT=$(tmux split-window -h -t "$MAIN" -l 40% -c "$DIR" -P -F '#{pane_id}')
     fi
     for i in $(seq 3 "$COUNT"); do
       CI="$(cmd_for "$i")"

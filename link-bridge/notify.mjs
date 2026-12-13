@@ -20,6 +20,8 @@ export const mascotImage = cli => {
 // What the pane is about: its title without spinner and status glyphs ("✳ Fix login" -> "Fix login").
 export const cleanTitle = t => String(t || '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s*\|\s*\S+$/, '').trim()
 
+const shq = s => `'${String(s).replace(/'/g, "'\\''")}'`
+
 export function buildNotification({ cli, name, state, title = '', pane = '', where = '' }) {
   const face = mascotFor(cli).art[1].trim()
   const what = state === 'waiting' ? 'needs you' : 'finished'
@@ -31,7 +33,7 @@ export function buildNotification({ cli, name, state, title = '', pane = '', whe
     message: topic && !isHost ? topic : state === 'waiting' ? 'Waiting for your answer' : 'Done, ready for the next task',
     image: mascotImage(cli),
     group: `ai-link-${pane || name}`,
-    jump: pane ? `${TMUX} select-window -t '${where || pane}' ; ${TMUX} select-pane -t '${pane}'` : '',
+    jump: pane ? `${shq(TMUX)} select-window -t ${shq(where || pane)} ; ${shq(TMUX)} select-pane -t ${shq(pane)}` : '',
   }
 }
 

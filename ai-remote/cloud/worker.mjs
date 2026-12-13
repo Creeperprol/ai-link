@@ -45,12 +45,24 @@ export class Hub {
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
 
     if (p === '/agent/sync' && req.method === 'POST') {
-      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers: body.peers || [], tasks: Array.isArray(body.tasks) ? body.tasks : [], usage: body.usage || null }
+      const peers = Array.isArray(body.peers) ? body.peers : []
+      const tasks = Array.isArray(body.tasks) ? body.tasks : []
+      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers, tasks, usage: body.usage || null }
       this.updatedAt = now
       for (const [id, output] of Object.entries(body.panes || {})) this.panes.set(id, { output: id.endsWith('-preview') ? String(output).slice(0, 300000) : String(output).slice(-20000), at: now })
+      const liveIds = new Set(peers.map(x => x.id))
+      const taskIds = new Set(tasks.map(x => x.id))
+      for (const [id, until] of this.watch) if (until <= now) this.watch.delete(id)
+      for (const [id, v] of this.panes) {
+        if (now - v.at > 600_000) { this.panes.delete(id); continue }
+        const prev = id.match(/^task-(.+)-preview$/)
+        if (prev) { if (!taskIds.has(prev[1])) this.panes.delete(id); continue }
+        const base = id.replace(/-chat-(last|\d+)$/, '')
+        if (!liveIds.has(base)) this.panes.delete(id)
+      }
       const cmds = this.queue
       this.queue = []
-      const watch = [...this.watch].filter(([, until]) => until > now).map(([id]) => id)
+      const watch = [...this.watch].map(([id]) => id)
       return J({ cmds, watch })
     }
 

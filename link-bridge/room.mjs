@@ -29,10 +29,10 @@ export const ROOMS = path.join(LINK_HOME, 'rooms')
 const TURN_MS = Number(process.env.ROOM_TURN_MS) || 180 * 1000
 const WORK_TURN_MS = Number(process.env.ROOM_WORK_TURN_MS) || 15 * 60 * 1000
 const PLAN_MS = Number(process.env.ROOM_PLAN_MS) || 300 * 1000
-const AI_CMD = /^(claude|codex|agy|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
+const AI_CMD = /^(claude|codex|agy(?:-real)?|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
 
 // ---------- pure helpers (tested) ----------
-const C = { dim: '\x1b[2m', b: '\x1b[1m', r: '\x1b[0m', inv: '\x1b[7m', y: '\x1b[33m', g: '\x1b[32m', c: '\x1b[36m' }
+const C = { dim: '\x1b[2m', b: '\x1b[1m', r: '\x1b[0m', inv: '\x1b[7m', y: '\x1b[33m', g: '\x1b[32m', c: '\x1b[36m', red: '\x1b[31m' }
 const strip = s => String(s).replace(/\x1b\[[0-9;]*m/g, '')
 
 // Original little mascots, one per CLI: [head, face (idle), face (talking), feet] and a color.
@@ -233,7 +233,7 @@ export function drawRoom(st, W, H) {
     const color = s.who === HUMAN ? C.b : mascotFor((members.find(m => m.name === s.who) || {}).cli).color
     wrap(`${s.who}: ${s.text}`, W - 3).forEach((l, i) => tl.push(i ? `   ${l}` : ` ${color}•${C.r} ${l}`))
   }
-  L.push(...tl.slice(-room))
+  if (room > 0) L.push(...tl.slice(-room))
   while (L.length < H - 2) L.push('')
   L.push(st.plan && st.status === 'done' ? `${C.g} ${st.decision ? `${st.decision} · ` : ''}${MODES[mode].result}: ${st.plan}${C.r}` : '')
   L.push(st.typing != null ? `${C.inv} you: ${st.typing}▌${C.r}` : `${C.dim} q leave${canTalk(mode) && st.status === 'talking' ? ` · t talk${mode === 'review' ? ' (override: …)' : ''}` : ''}${C.r}`)
@@ -279,7 +279,7 @@ export async function aiPanes(self = process.env.TMUX_PANE || '') {
     if (!pane || pane === self) continue
     const peer = peers.get(pane)
     if (!peer && !AI_CMD.test(cmd || '')) continue
-    const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : cmd)
+    const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : String(cmd || '').replace(/-real$/i, '').toLowerCase())
     list.push({ pane, cli, name: peer?.name || `${cli}-${pane.slice(1)}` })
   }
   return list
@@ -334,7 +334,7 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
     await typeInto(m.pane, turnPrompt({ id, topic, name: m.name, file, round, rounds, others: members.filter(o => o !== m).map(o => o.name), mode, side: sideOf(members, m.name), outDir, role: mode === 'review' ? roleOf(members, m.name, roles) : '' }))
     const end = Date.now() + (mode === 'work' && round > 1 ? WORK_TURN_MS : TURN_MS)
     while (Date.now() < end && !stopped() && said(m.name) <= before) { await sleep(1000); save() }
-    if (said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
+    if (!stopped() && said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
     st.speaking = ''
     save()
   }
@@ -442,7 +442,10 @@ async function main() {
   last = st
   draw()
   if (stop) bye()
-  if (st.status === 'done') run('osascript', ['-e', `display notification "${st.decision ? `${st.decision}: ` : ''}${MODES[mode].result} written: ${path.basename(st.plan)}" with title "Room" sound name "Glass"`])
+  if (st.status === 'done' && process.platform === 'darwin') {
+    const note = `${st.decision ? `${st.decision}: ` : ''}${MODES[mode].result} written: ${path.basename(st.plan)}`
+    run('osascript', ['-e', `display notification ${JSON.stringify(note)} with title "Room" sound name "Glass"`])
+  }
 }
 
 const S_TITLE = process.env.TMUX_PANE || ''
