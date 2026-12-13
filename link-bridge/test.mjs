@@ -859,7 +859,7 @@ test('room.mjs: turn order, prompts, transcript parsing, room drawing and latest
 
 test('room.mjs: room types (human discussion, AI debate, AI work) and the human voice', async () => {
   const { MODES, modeOf, sideOf, turnPrompt, planPrompt, humanSay, parseTranscript, drawRoom, HUMAN } = await import('./room.mjs')
-  assert.deepEqual(Object.keys(MODES), ['discuss', 'debate', 'work', 'review'])
+  assert.deepEqual(Object.keys(MODES), ['meeting', 'discuss', 'debate', 'work', 'review'])
   assert.equal(modeOf('nope'), 'discuss')
   const ms = [{ name: 'a', cli: 'claude', pane: '%1' }, { name: 'b', cli: 'codex', pane: '%2' }, { name: 'c', cli: 'agy', pane: '%3' }]
   assert.deepEqual(ms.map(m => sideOf(ms, m.name)), ['FOR', 'AGAINST', 'FOR'])
@@ -1104,4 +1104,34 @@ test('regression fixes: server, cloud-agent, room, radar, picker, notify, width,
   const tmuxOpen = new URL('./tmux-open.sh', import.meta.url).pathname
   const env = { ...process.env }; delete env.TMUX_PANE
   assert.equal(spawnSync('bash', [tmuxOpen, '--dry-run'], { env, encoding: 'utf8' }).status, 0)
+})
+
+test('room.mjs: meeting (human opens, AIs argue, no round limit, small chat view)', async () => {
+  const { turnPrompt, planPrompt, drawRoom, summaryOf, aiStreak, HUMAN } = await import('./room.mjs')
+  const ms = [{ name: 'claude-1', cli: 'claude', pane: '%1' }, { name: 'codex-2', cli: 'codex', pane: '%2' }]
+  const p = turnPrompt({ id: 'r1', topic: 'drop the iOS app', name: 'codex-2', file: '/x/t.md', round: 37, rounds: 0, others: ['claude-1'], mode: 'meeting' })
+  assert.ok(p.includes('turn 37, no round limit') && p.includes('attack the weakest point') && p.includes('at most 40 words') && !p.includes('\n'))
+  assert.ok(planPrompt({ id: 'r1', topic: 't', name: 'claude-1', file: '/x/t.md', plan: '/o/meeting-t.md', mode: 'meeting' }).includes('## Still disputed'))
+  assert.equal(summaryOf('meeting', '# t\n\n## Outcome\nClaude won.\n\n## Positions\n- a: x\n'), '• Claude won.'.replace('• ', ''))
+  const said = [{ who: HUMAN }, { who: 'a' }, { who: 'b' }]
+  assert.equal(aiStreak(said), 2)
+  assert.equal(aiStreak([...said, { who: HUMAN }]), 0)
+  const long = 'word '.repeat(60)
+  const transcript = `# Meeting\n\n- **you:** drop the iOS app?\n- **claude-1:** No. ${long}\n- **codex-2:** Yes, claude-1 is wrong 😀 世界.\n`
+  const v = drawRoom({ id: 'r1', mode: 'meeting', topic: 'drop the iOS app?', members: ms, turn: 3, turns: 0, status: 'talking', speaking: 'claude-1', transcript, typing: 'hold on' }, 36, 14)
+  const plain = v.map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.equal(v.length, 14)
+  assert.ok(plain[0].includes('MEETING') && plain[0].includes('turn 3'))
+  assert.ok(plain.some(l => l.includes('claude-1 is typing')))
+  assert.ok(plain.some(l => l.includes('codex-2: Yes')))
+  assert.ok(plain.some(l => l.startsWith('> hold on')))
+  assert.ok(plain.some(l => l.includes('/end')))
+  const { strWidth } = await import('./width.mjs')
+  assert.ok(plain.every(l => strWidth(l) <= 36))
+  // No mascot table: the chat starts on line 4.
+  assert.ok(!plain.some(l => l.includes('╭')))
+  const paused = drawRoom({ mode: 'meeting', members: ms, status: 'paused', transcript, typing: '' }, 36, 14).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(paused.some(l => l.includes('say something')))
+  const done = drawRoom({ mode: 'meeting', members: ms, status: 'done', summary: 'Claude won.', plan: '/o/meeting-t.md', transcript }, 36, 14).map(l => l.replace(/\x1b\[[0-9;]*m/g, ''))
+  assert.ok(done.some(l => l.includes('MINUTES')) && done.some(l => l.includes('Claude won')) && done.some(l => l.includes('q leave')))
 })

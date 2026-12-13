@@ -601,7 +601,7 @@ export function render(st, cols, rows, now = Date.now()) {
   else {
     const live = rm.status === 'talking' || String(rm.status).startsWith('writing')
     L.push(` ${live ? `${C.y}◐` : rm.status === 'done' ? `${C.g}✓` : `${C.red}✗`}${C.r} ${C.b}${rm.topic}${C.r}`)
-    L.push(`   ${C.c}${MODES[modeOf(rm.mode)].label}${C.r} ${C.dim}· ${rm.status}${rm.speaking ? ` · ${rm.speaking} talks` : ''} · ${rm.turn || 0}/${rm.turns || 0}${C.r}`)
+    L.push(`   ${C.c}${MODES[modeOf(rm.mode)].label}${C.r} ${C.dim}· ${rm.status}${rm.speaking ? ` · ${rm.speaking} talks` : ''} · ${rm.turns ? `${rm.turn || 0}/${rm.turns}` : `turn ${rm.turn || 0}`}${C.r}`)
     L.push(`   ${C.dim}${(rm.members || []).map(m => m.name).join(', ')}${C.r}`)
     if (rm.status === 'done' && rm.summary) {
       const words = rm.summary.replace(/\s+/g, ' ').split(' ')

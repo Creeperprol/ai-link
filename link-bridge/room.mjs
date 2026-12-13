@@ -5,6 +5,8 @@
 // Room types (MODES):
 //   discuss  Human discussion: a natural meeting; you can speak too (press t, type, Enter). Ends with a plan.
 //   debate   AI debate: members alternate FOR and AGAINST the motion and rebut each other. Ends with a verdict.
+//   meeting  Meeting: you open with a topic, the AIs argue it out like a real meeting, no round limit; you
+//            chat in any time, /end writes the minutes
 //   work     AI work: round 1 everyone claims one part of the task, later rounds they do it in the work folder
 //            and report. Ends with a work report (done / left).
 //   review   Review: the first member presents a change, the others review it in roles (default security, tests,
@@ -28,6 +30,8 @@ const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 export const ROOMS = path.join(LINK_HOME, 'rooms')
 const TURN_MS = Number(process.env.ROOM_TURN_MS) || 180 * 1000
 const WORK_TURN_MS = Number(process.env.ROOM_WORK_TURN_MS) || 15 * 60 * 1000
+// A meeting has no round limit, but after this many AI turns in a row without the human it pauses until you speak.
+export const IDLE_TURNS = Number(process.env.ROOM_IDLE_TURNS) || 12
 const PLAN_MS = Number(process.env.ROOM_PLAN_MS) || 300 * 1000
 const AI_CMD = /^(claude|codex|agy(?:-real)?|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
 
@@ -48,6 +52,7 @@ export const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').rep
 
 // Room types. `file` names the result: <file>-<slug>.md.
 export const MODES = {
+  meeting: { label: 'Meeting', short: 'meeting', file: 'meeting', result: 'minutes' },
   discuss: { label: 'Human discussion', short: 'discuss', file: 'room', result: 'plan' },
   debate: { label: 'AI debate', short: 'debate', file: 'debate', result: 'verdict' },
   work: { label: 'AI work', short: 'work', file: 'work', result: 'work report' },
@@ -65,7 +70,9 @@ export const roleOf = (members, name, roles = ROLES) => {
 export const chairOf = (members, mode) => (modeOf(mode) === 'review' && members.length > 1 ? members[1] : members[0])
 // The decision line of a go/no-go file: "Decision: GO" or "Decision: NO-GO".
 export const decisionOf = text => { const m = /^\s*\**decision:?\**:?\s*\**\s*(no-go|go)\b/im.exec(String(text || '')); return m ? m[1].toUpperCase() : '' }
-const canTalk = mode => mode === 'discuss' || mode === 'review'
+const canTalk = mode => mode === 'discuss' || mode === 'review' || mode === 'meeting'
+// AI turns since the human last spoke.
+export const aiStreak = said => { let n = 0; for (let i = said.length - 1; i >= 0 && said[i].who !== HUMAN; i--) n++; return n }
 export const modeOf = m => (MODES[m] ? m : 'discuss')
 // Debate sides: members alternate, first one argues FOR.
 export const sideOf = (members, name) => (members.findIndex(m => m.name === name) % 2 === 0 ? 'FOR' : 'AGAINST')
@@ -77,10 +84,12 @@ export const turnOrder = (members, rounds) => Array.from({ length: Math.max(1, r
 const oneLine = s => String(s).replace(/\s+/g, ' ').trim()
 
 export function turnPrompt({ id, topic, name, file, round, rounds, others, mode = 'discuss', side = '', outDir = '', role = '' }) {
-  const head = `[ROOM ${id}] ${MODES[modeOf(mode)].label}, round ${round} of ${rounds}. You are ${name}; also at the table: ${others.join(', ') || 'nobody'}.`
-  const append = `then append exactly ONE line to the end of that file in this form: - **${name}:** <your turn, at most 60 words> (use a shell append such as printf '%s\\n' "..." >> "${file}").`
+  const meeting = mode === 'meeting'
+  const head = `[ROOM ${id}] ${MODES[modeOf(mode)].label}, ${meeting ? `turn ${round}, no round limit` : `round ${round} of ${rounds}`}. You are ${name}; also at the table: ${others.join(', ') || 'nobody'}.`
+  const append = `then append exactly ONE line to the end of that file in this form: - **${name}:** <your turn, at most ${meeting ? 40 : 60} words> (use a shell append such as printf '%s\\n' "..." >> "${file}").`
   let task
-  if (mode === 'debate') task = `Motion: "${topic}". You argue ${side}. Read ${file}, ${append} Make your strongest point for your side and rebut the last point from the other side. Do not edit any other file and do not run other commands.`
+  if (meeting) task = `The human (${HUMAN}) opened this meeting with: "${topic}". This is a real meeting where people disagree: take a clear position, attack the weakest point of the last speaker by name, and never just agree or repeat. If ${HUMAN} spoke since your last turn, answer ${HUMAN} first and directly. Talk plainly, like speaking out loud: no lists, no headings, no markdown. Read ${file}, ${append} Do not edit any other file and do not run other commands.`
+  else if (mode === 'debate') task = `Motion: "${topic}". You argue ${side}. Read ${file}, ${append} Make your strongest point for your side and rebut the last point from the other side. Do not edit any other file and do not run other commands.`
   else if (mode === 'work') task = round === 1
     ? `Task: "${topic}". Work folder: ${outDir}. Read ${file}, ${append} Claim ONE concrete part of the task that nobody has claimed yet and say how you will do it. Do not change any files yet.`
     : `Task: "${topic}". Work folder: ${outDir}. Read ${file}. Now do the part you claimed: you may create and edit files inside ${outDir} only. When done, ${append} Say what you did (files) and what is left.`
@@ -102,14 +111,15 @@ export function planPrompt({ id, topic, name, file, plan, mode = 'discuss' }) {
   if (mode === 'review') return oneLine(`[ROOM ${id}] The review of "${topic}" is over. You are ${name}, the chair. Read ${file} and write the go/no-go file to ${plan} as Markdown: "# Review: ${topic}", then the line "Decision: GO" or "Decision: NO-GO", then "## Why" (two or three sentences), "## Reviewers" as "- <name> (<role>): <final verdict>" lines, "## Blockers" (each unresolved CRITICAL finding with its evidence, or "none"), "## Other findings" as "- [ ] <finding> (<evidence>)" lines, "## Human override" (any line from ${HUMAN} that starts with "override:", or "none"), "## Not checked" (what nobody verified). Rules: an unresolved CRITICAL finding with evidence means NO-GO; a finding without evidence cannot block; a human override wins over both and must be quoted. This file is advice for a human, not an approval: say so in one line at the end. Use only what was said in the review. Do not edit any other file. In chat reply only "."`)
   const head = `[ROOM ${id}] The ${MODES[modeOf(mode)].label.toLowerCase()} on "${topic}" is over. You are ${name}, the chair. Read ${file} and write`
   let body
-  if (mode === 'debate') body = `the verdict to ${plan} as Markdown: "# ${topic}", "## Verdict" (which side won and why, judged fairly), "## Strongest FOR points", "## Strongest AGAINST points", "## What to do" as "- [ ] <task>" lines.`
+  if (mode === 'meeting') body = `the minutes to ${plan} as Markdown: "# ${topic}", "## Outcome" (two or three sentences: where the meeting landed and who won the argument), "## Positions" as "- <name>: <their final position>" lines, "## Agreed", "## Still disputed", "## Action items" as "- [ ] <owner>: <task>" lines.`
+  else if (mode === 'debate') body = `the verdict to ${plan} as Markdown: "# ${topic}", "## Verdict" (which side won and why, judged fairly), "## Strongest FOR points", "## Strongest AGAINST points", "## What to do" as "- [ ] <task>" lines.`
   else if (mode === 'work') body = `the work report to ${plan} as Markdown: "# ${topic}", a short summary, "## Done" as "- <who>: <what> (<files>)" lines, "## Left to do" as "- [ ] <owner>: <task>" lines, "## Problems".`
   else body = `the plan to ${plan} as Markdown: "# ${topic}", a one-paragraph summary, "## Decisions", "## Action items" as "- [ ] <owner>: <task>" lines, "## Open questions".`
   return oneLine(`${head} ${body} Use only what was said and done in the meeting. Do not edit any other file. In chat reply only "."`)
 }
 
 // A short summary of the result file for the room panel: the section that holds the answer for each room type.
-const SUMMARY_FROM = { debate: ['Verdict'], review: ['Why'], work: ['Done'], discuss: ['Decisions', 'Action items'] }
+const SUMMARY_FROM = { meeting: ['Outcome'], debate: ['Verdict'], review: ['Why'], work: ['Done'], discuss: ['Decisions', 'Action items'] }
 export function summaryOf(mode, text) {
   mode = modeOf(mode)
   const md = String(text || '')
@@ -181,8 +191,54 @@ function seatRow(members, speaking, cell, sides = null) {
   return (sides ? rows : rows.slice(0, 4)).map(r => r.join(''))
 }
 
+// The meeting as a small chat: one header line, one line of faces, the messages, and your input line.
+export function drawChat(st, W, H) {
+  const members = st.members || []
+  const said = parseTranscript(st.transcript)
+  const speaking = st.speaking || ''
+  const colorOf = who => (who === HUMAN ? C.b : mascotFor((members.find(m => m.name === who) || {}).cli).color)
+  const live = st.status === 'talking' || st.status === 'paused'
+  const top = [`${C.b} MEETING${C.r} ${C.dim}${st.status || ''}${st.turn ? ` · turn ${st.turn}` : ''}${C.r}`]
+  top.push(' ' + members.map(m => {
+    const face = mascotFor(m.cli).art[m.name === speaking ? 2 : 1]
+    return m.name === speaking ? `${colorOf(m.name)}${face}${C.r}${C.inv}${m.name}${C.r}` : `${colorOf(m.name)}${face}${C.r}${C.dim}${m.name}${C.r}`
+  }).join(' '))
+  top.push(`${C.dim}${'─'.repeat(Math.max(1, W))}${C.r}`)
+  const body = []
+  if (st.status === 'done' && st.summary) {
+    body.push(`${C.g}${C.b} MINUTES${C.r}`)
+    for (const para of st.summary.split('\n')) wrap(para, W - 3).forEach((l, i) => body.push(`${i ? '   ' : ' '}${l}`))
+  } else {
+    for (const s of said) {
+      const none = /^\(no answer/.test(s.text)
+      const lines = wrap(`${s.who}: ${s.text}`, W - 2)
+      lines.forEach((l, i) => {
+        if (i) return body.push(`   ${none ? C.dim : ''}${l}${C.r}`)
+        const rest = l.slice(s.who.length + 1)
+        body.push(` ${colorOf(s.who)}${C.b}${s.who}${C.r}${C.dim}:${C.r}${none ? C.dim : ''}${rest}${C.r}`)
+      })
+    }
+    if (speaking) body.push(` ${C.dim}${speaking} is typing…${C.r}`)
+    else if (st.status === 'paused') body.push(` ${C.y}paused · say something to keep going${C.r}`)
+    else if (/^writing/.test(st.status || '')) body.push(` ${C.dim}writing the minutes…${C.r}`)
+  }
+  const foot = []
+  if (live && st.typing != null) {
+    foot.push(`${C.dim}${'─'.repeat(Math.max(1, W))}${C.r}`)
+    const shown = `> ${st.typing}`
+    foot.push(`${C.b}${strWidth(shown) + 1 > W ? '…' + [...shown].slice(-(W - 3)).join('') : shown}▌${C.r}`)
+    foot.push(`${C.dim} Enter send · /end minutes · ^C leave${C.r}`)
+  } else foot.push(st.plan && st.status === 'done' ? `${C.g} minutes: ${st.plan}${C.r}` : '', `${C.dim} q leave${C.r}`)
+  const room = Math.max(0, H - top.length - foot.length)
+  const L = [...top, ...body.slice(-room)]
+  while (L.length < H - foot.length) L.push('')
+  L.push(...foot)
+  return L.slice(0, H).map(l => pad(cut(l, W), W))
+}
+
 // The whole room as text lines for a W x H pane.
 export function drawRoom(st, W, H) {
+  if (modeOf(st.mode) === 'meeting') return drawChat(st, W, H)
   const L = []
   const members = st.members || []
   const said = parseTranscript(st.transcript)
@@ -302,7 +358,7 @@ export async function typeInto(pane, line, { tmux = run, wait = sleep } = {}) {
 }
 
 // ---------- meeting ----------
-export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles = ROLES, outDir = process.cwd(), onChange = () => {}, stopped = () => false, onStart = () => {} }) {
+export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles = ROLES, outDir = process.cwd(), onChange = () => {}, stopped = () => false, ending = () => false, onStart = () => {}, idleTurns = IDLE_TURNS }) {
   mode = modeOf(mode)
   const id = `r${Date.now().toString(36).slice(-5)}`
   const dir = path.join(ROOMS, id)
@@ -312,8 +368,10 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   const sideNote = mode === 'debate' ? ` (FOR: ${members.filter(m => sideOf(members, m.name) === 'FOR').map(m => m.name).join(', ')}; AGAINST: ${members.filter(m => sideOf(members, m.name) === 'AGAINST').map(m => m.name).join(', ') || 'nobody'})` : ''
   const roleNote = mode === 'review' ? ` (${members.map(m => `${m.name}: ${roleOf(members, m.name, roles)}`).join('; ')})` : ''
   fs.writeFileSync(file, `# ${MODES[mode].label}: ${topic}\n\nMembers: ${members.map(m => m.name).join(', ')}${sideNote}${roleNote}\n\n`)
-  const order = turnOrder(members, rounds)
-  const st = { id, mode, roles: mode === 'review' ? roles : undefined, topic, members, rounds, turns: order.length, turn: 0, status: 'talking', speaking: '', plan, dir, file, transcript: '', createdAt: Date.now() }
+  const endless = mode === 'meeting'
+  if (endless) humanSay(file, topic) // the human opens the meeting
+  const order = endless ? members : turnOrder(members, rounds)
+  const st = { id, mode, roles: mode === 'review' ? roles : undefined, topic, members, rounds: endless ? 0 : rounds, turns: endless ? 0 : order.length, turn: 0, status: 'talking', speaking: '', plan, dir, file, transcript: '', createdAt: Date.now() }
   const save = () => {
     st.updatedAt = Date.now()
     st.transcript = fs.readFileSync(file, 'utf8')
@@ -324,17 +382,24 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   save()
   onStart(st)
   const said = name => parseTranscript(fs.readFileSync(file, 'utf8')).filter(x => x.who === name).length
-  for (let i = 0; i < order.length && !stopped(); i++) {
-    const m = order[i]
+  const over = () => stopped() || ending()
+  for (let i = 0; (endless || i < order.length) && !over(); i++) {
+    const m = order[i % order.length]
+    if (endless) {
+      // Too many AI turns without the human: wait for them.
+      while (aiStreak(parseTranscript(fs.readFileSync(file, 'utf8'))) >= idleTurns && !over()) { if (st.status !== 'paused') { st.status = 'paused'; save() } await sleep(700); save() }
+      if (over()) break
+      if (st.status === 'paused') st.status = 'talking'
+    }
     st.turn = i + 1
     st.speaking = m.name
     save()
     const before = said(m.name)
-    const round = Math.floor(i / members.length) + 1
+    const round = endless ? i + 1 : Math.floor(i / members.length) + 1
     await typeInto(m.pane, turnPrompt({ id, topic, name: m.name, file, round, rounds, others: members.filter(o => o !== m).map(o => o.name), mode, side: sideOf(members, m.name), outDir, role: mode === 'review' ? roleOf(members, m.name, roles) : '' }))
     const end = Date.now() + (mode === 'work' && round > 1 ? WORK_TURN_MS : TURN_MS)
-    while (Date.now() < end && !stopped() && said(m.name) <= before) { await sleep(1000); save() }
-    if (!stopped() && said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
+    while (Date.now() < end && !over() && said(m.name) <= before) { await sleep(1000); save() }
+    if (!over() && said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
     st.speaking = ''
     save()
   }
@@ -395,14 +460,14 @@ async function main() {
     keys.forEach((k, i) => out.write(` ${i + 1}. ${MODES[k].label}\n`))
     mode = keys[Number(await ask('Room type [1]: ')) - 1] || 'discuss'
   }
-  const topic = o.topic || await ask(mode === 'debate' ? 'Motion to debate: ' : mode === 'work' ? 'Task: ' : mode === 'review' ? 'Change to review (e.g. "uncommitted diff in ~/proj"): ' : 'Topic: ')
+  const topic = o.topic || await ask(mode === 'meeting' ? 'You open the meeting (say what to talk about): ' : mode === 'debate' ? 'Motion to debate: ' : mode === 'work' ? 'Task: ' : mode === 'review' ? 'Change to review (e.g. "uncommitted diff in ~/proj"): ' : 'Topic: ')
   if (!topic) return
   let members = all
   if (!o.panes) {
     all.forEach((a, i) => out.write(` ${i + 1}. ${mascotFor(a.cli).color}${mascotFor(a.cli).art[1]}${C.r} ${a.name} ${C.dim}${a.pane}${C.r}\n`))
     const pick = await ask('\nWho joins? numbers like "1 3" (Enter = all): ')
     if (pick) members = pick.split(/[\s,]+/).map(n => all[Number(n) - 1]).filter(Boolean)
-    if (!o.topic) o.rounds = Number(await ask('Rounds [2]: ')) || 2
+    if (!o.topic && mode !== 'meeting') o.rounds = Number(await ask('Rounds [2]: ')) || 2
   }
   if (members.length < 1) { out.write('Nobody joined.\n'); return }
   if (mode === 'review' && !o.roles && !o.topic) {
@@ -411,7 +476,7 @@ async function main() {
     o.roles = r ? r.split(/[\s,]+/).filter(Boolean) : ROLES
   }
 
-  let stop = false
+  let stop = false, end = false
   let last = null
   const draw = () => { if (last) out.write('\x1b[H' + drawRoom(last, out.columns || 40, out.rows || 30).join('\n')) }
   // Autowrap off: a line that is one cell too wide is clipped instead of wrapping and scrolling the room down.
@@ -422,9 +487,27 @@ async function main() {
   out.on('resize', () => { out.write('\x1b[2J'); draw() })
   if (process.stdin.isTTY) process.stdin.setRawMode(true)
   process.stdin.resume()
-  let typing = null
+  let typing = mode === 'meeting' ? '' : null
+  const chatting = () => mode === 'meeting' && (!last || last.status === 'talking' || last.status === 'paused')
   process.stdin.on('data', b => {
     const s = b.toString()
+    if (chatting()) {
+      // Meeting: the input line is always open. Enter sends, /end writes the minutes, /quit or ^C leaves.
+      if (s.startsWith('\x1b')) { if (s === '\x1b') typing = ''; if (last) { last.typing = typing; draw() } return }
+      for (const ch of s) {
+        if (ch === '\x03') return bye()
+        if (ch === '\r' || ch === '\n') {
+          const t = typing.trim()
+          typing = ''
+          if (t === '/end') end = true
+          else if (t === '/quit') { stop = true; bye() }
+          else if (t && last?.file) humanSay(last.file, t)
+        } else if (ch === '\x7f' || ch === '\b') typing = [...typing].slice(0, -1).join('')
+        else if (ch >= ' ') typing += ch
+      }
+      if (last) { last.typing = typing; draw() }
+      return
+    }
     if (typing != null) {
       // Typing a line as the human: Enter sends, Esc cancels, Backspace deletes.
       if (s === '\r' || s === '\n') { if (last?.file) humanSay(last.file, typing); typing = null }
@@ -438,7 +521,9 @@ async function main() {
     if (s === 't' && canTalk(mode) && last?.status === 'talking') { typing = ''; last.typing = typing; draw(); return }
     if (s === 'q' || s === '\x03') { stop = true; if (!last || last.status !== 'talking') bye() }
   })
-  const st = await meet({ topic, members, rounds: o.rounds, mode, roles: o.roles || ROLES, outDir: o.out, onChange: s => { s.typing = typing; last = s; draw() }, stopped: () => stop })
+  const st = await meet({ topic, members, rounds: o.rounds, mode, roles: o.roles || ROLES, outDir: o.out, onChange: s => { s.typing = typing; last = s; draw() }, stopped: () => stop, ending: () => end })
+  typing = null
+  st.typing = null
   last = st
   draw()
   if (stop) bye()
