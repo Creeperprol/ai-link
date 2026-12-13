@@ -973,7 +973,7 @@ test('radar.mjs: Codex and agy usage parsing, and scrolling the sidebar', async 
   assert.deepEqual(parseCodexLimits(`{"x":1}\n${line}\n{"y":2}\n`), { plan: 'free', limits: [{ name: 'month', pct: 3, resetsAt: 1799506143 }] })
   assert.equal(parseCodexLimits('nothing'), null)
   const agy = JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.25, reset_time: '2026-12-13T03:52:57Z' }, { id: 'gemini-5h', window: '5h', disabled: true, remaining_fraction: 1 }] }, { name: 'Claude and GPT models', buckets: [{ id: '3p-weekly', window: 'weekly', remaining_fraction: 1 }] }] } } })
-  assert.deepEqual(parseAgyUsage(agy), [{ group: 'gemini', name: 'week', pct: 75, resetsAt: '2026-12-13T03:52:57Z' }, { group: 'clau/gpt', name: 'week', pct: 0, resetsAt: null }])
+  assert.deepEqual(parseAgyUsage(agy), [{ group: 'gemini', name: 'week', pct: 75, resetsAt: '2026-12-13T03:52:57Z' }, { group: 'gemini', name: '5h', pct: 0, resetsAt: null, off: true }, { group: 'clau/gpt', name: 'week', pct: 0, resetsAt: null }])
   assert.equal(parseAgyUsage('not json'), null)
   const st = { crew: Array.from({ length: 12 }, (_, i) => ({ pane: `%${i}`, name: `w-${i}`, cli: 'claude', state: 'idle', since: Date.now() })), tasks: [], usage: [], relay: {}, lan: { machines: [] }, codex: { plan: 'free', limits: [{ name: 'month', pct: 3 }] }, agy: { limits: [{ group: 'gemini', name: 'week', pct: 100 }] }, scroll: 0 }
   const strip = t => t.replace(/\x1b\[[0-9;]*m/g, '')
@@ -1013,7 +1013,7 @@ test('accounts.mjs: usage per account, tmux accounts first, others fold', async 
     known: ['codex:work'],
   })
   assert.deepEqual(list.map(a => `${a.cli}:${a.account}:${a.inTmux}`), ['claude:main:true', 'claude:2:false', 'codex:main:false', 'codex:work:false', 'agy:main:true'])
-  assert.deepEqual(list.find(a => a.cli === 'agy').limits.map(l => `${l.name}${l.pct}`), ['gem99', 'c+g6'])
+  assert.deepEqual(list.find(a => a.cli === 'agy').limits.map(l => `${l.group} ${l.name} ${l.pct}`), ['gem wk 99', 'gem 5h 0', 'c+g wk 6'])
   assert.deepEqual(list.find(a => a.cli === 'codex' && a.account === 'main').limits[0].name, 'mo')
   // A cached account keeps its last values when it is not seen now.
   const again = buildAccounts({ cache: list, inTmux: new Set(['claude:main']) })
@@ -1024,7 +1024,7 @@ test('accounts.mjs: usage per account, tmux accounts first, others fold', async 
   const strip = t => t.replace(/\x1b\[[0-9;]*m/g, '')
   const r = render(st, 42, 200)
   const t = strip(r.text)
-  assert.ok(/claude\s+5h/.test(t) && t.includes('agy') && t.includes('gem'))
+  assert.ok(/claude\s+5h/.test(t) && t.includes('agy') && /gem\s+wk .*5h/.test(t) && /c\+g\s+wk/.test(t))
   assert.ok(!t.includes('claude·2') && !t.includes('codex'), 'accounts not in tmux are folded')
   assert.ok(t.includes('3 other accounts'))
   const btn = r.buttons.find(b => b.action === 'toggle-accounts')

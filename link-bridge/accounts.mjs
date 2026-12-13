@@ -62,12 +62,12 @@ export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = ne
   }
   for (const [account, u] of Object.entries(codex)) if (u) put('codex', account, u.limits.map(l => ({ ...l, name: shortLimit(l.name) })), u.at)
   if (agy?.limits) {
-    // One bar per model group (Gemini, Claude+GPT): the tighter of its weekly and 5-hour limits.
-    const groups = new Map()
-    for (const l of agy.limits) { const g = groups.get(l.group); if (!g || l.pct > g.pct) groups.set(l.group, l) }
-    put('agy', agy.account || 'main', [...groups.values()].map(l => ({ name: l.group === 'gemini' ? 'gem' : 'c+g', pct: l.pct, resetsAt: l.resetsAt })), agy.at)
+    // Both windows of each model group (Gemini, Claude+GPT): weekly first, then 5-hour; off = agy switched it off.
+    const rank = n => (n === 'week' ? 0 : 1)
+    const lim = [...agy.limits].sort((a, z) => a.group.localeCompare(z.group) * -1 || rank(a.name) - rank(z.name))
+    put('agy', agy.account || 'main', lim.map(l => ({ group: l.group === 'gemini' ? 'gem' : 'c+g', name: shortLimit(l.name), pct: l.pct, resetsAt: l.resetsAt, ...(l.off ? { off: true } : {}) })), agy.at)
   }
-  for (const k of [...inTmux, ...known]) if (!byKey.has(k)) { const [cli, account] = k.split(':'); byKey.set(k, { cli, account, limits: [], at: 0 }) }
+  for (const k of [...inTmux, ...known]) if (!byKey.has(k)) { const i = k.indexOf(':'); const cli = i >= 0 ? k.slice(0, i) : k, account = i >= 0 ? k.slice(i + 1) : ''; byKey.set(k, { cli, account, limits: [], at: 0 }) }
   const order = { claude: 0, codex: 1, agy: 2 }
   return [...byKey.values()]
     .map(a => ({ ...a, inTmux: inTmux.has(`${a.cli}:${a.account}`) }))
@@ -76,7 +76,12 @@ export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = ne
 
 export function readCache(file = CACHE) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] } }
 export function writeCache(list, file = CACHE) {
-  try { fs.writeFileSync(file, JSON.stringify(list.map(({ cli, account, limits, at, inTmux }) => ({ cli, account, limits, at, inTmux: !!inTmux })), null, 1)) } catch {}
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(list.map(({ cli, account, limits, at, inTmux }) => ({ cli, account, limits, at, inTmux: !!inTmux })), null, 1))
+    fs.renameSync(tmp, file)
+  } catch {}
 }
 
 export const agyAccount = (root = ACCOUNTS_ROOT) => { try { return fs.readFileSync(path.join(root, 'agy', 'current'), 'utf8').trim() || 'main' } catch { return 'main' } }

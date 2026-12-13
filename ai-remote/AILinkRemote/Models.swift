@@ -66,7 +66,10 @@ struct AccountLimit: Codable, Equatable, Identifiable {
     let name: String
     let pct: Double
     let resetsAt: Double?
-    var id: String { name }
+    /// agy only: the model group ("gem", "c+g"); off = agy has switched this window off.
+    var group: String? = nil
+    var off: Bool? = nil
+    var id: String { "\(group ?? "")-\(name)" }
 }
 
 /// A Claude, Codex or agy sign-in on the Mac (main, 2, work ...). inTmux: an AI is running on it in tmux now.

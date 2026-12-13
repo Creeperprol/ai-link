@@ -148,12 +148,25 @@ private struct SessionsTab: View {
             ScrollView {
                 let peers = client.status?.peers ?? []
                 if peers.isEmpty {
-                    EmptyHint(
-                        icon: client.isConnected ? "rectangle.dashed" : "wifi.exclamationmark",
-                        title: client.isConnected ? "No sessions yet" : "Not connected",
-                        text: client.isConnected ? "Open Claude, Codex or agy in tmux on your Mac, or start one here." : "Check Settings, and that cloud-agent.mjs runs on your Mac (Radar restarts it by itself).",
-                        action: client.isConnected ? nil : ("Open Settings", { showSettings = true })
-                    )
+                    VStack(spacing: 16) {
+                        EmptyHint(
+                            icon: client.isConnected ? "rectangle.dashed" : "wifi.exclamationmark",
+                            title: client.isConnected ? "No sessions yet" : "Not connected",
+                            text: client.isConnected ? "Open Claude, Codex or agy in tmux on your Mac, or start one here." : "Check Settings, and that cloud-agent.mjs runs on your Mac (Radar restarts it by itself).",
+                            action: client.isConnected ? nil : ("Open Settings", { showSettings = true })
+                        )
+                        if client.isConnected {
+                            Menu {
+                                Button("New Claude") { Task { await client.spawn(cli: "claude") } }
+                                Button("New Codex") { Task { await client.spawn(cli: "codex") } }
+                                Button("New agy") { Task { await client.spawn(cli: "agy") } }
+                            } label: {
+                                Label("New session", systemImage: "plus")
+                                    .font(.callout.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
                 } else {
                     summaryStrip(peers)
                     LazyVGrid(columns: columns, spacing: 12) {
@@ -489,7 +502,7 @@ private struct TasksTab: View {
                     sending = true
                     focused = false
                     Task {
-                        if await client.assignTask(text: text, to: target) != nil { idea = "" }
+                        if await client.assignTask(text: text, to: effectiveTarget) != nil { idea = "" }
                         sending = false
                         await client.fetchStatus()
                     }
@@ -508,10 +521,16 @@ private struct TasksTab: View {
         }
     }
 
+    private var effectiveTarget: String {
+        if target == "auto" || target == "new" { return target }
+        if client.status?.peers.contains(where: { $0.id == target }) == true { return target }
+        return "auto"
+    }
+
     private var targetName: String {
-        if target == "auto" { return "Auto" }
-        if target == "new" { return "New Claude" }
-        if let p = client.status?.peers.first(where: { $0.id == target }) { return client.displayName(for: p) }
+        if effectiveTarget == "auto" { return "Auto" }
+        if effectiveTarget == "new" { return "New Claude" }
+        if let p = client.status?.peers.first(where: { $0.id == effectiveTarget }) { return client.displayName(for: p) }
         return "Auto"
     }
 }
@@ -700,7 +719,9 @@ private struct UsageTab: View {
                                 ForEach(u.sessions) { s in sessionRow(s) }
                             }
                         }
-                        Text("Updated \(ago(u.updatedAt))").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                        if let at = u.updatedAt, at > 0 {
+                            Text("Updated \(ago(at))").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                        }
                     }
                     .padding(16)
                 } else {
@@ -744,7 +765,8 @@ private struct UsageTab: View {
                 Image(mascotAsset(a.cli)).resizable().frame(width: 32, height: 32).clipShape(RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(a.label).font(.subheadline.weight(.semibold))
-                    Text(a.inTmux ? "Running in tmux" : "Not running · \(ago(a.at))").font(.caption2).foregroundStyle(a.inTmux ? Theme.cli(a.cli) : .secondary)
+                    let seenText = ago(a.at)
+                    Text(a.inTmux ? "Running in tmux" : (seenText.isEmpty ? "Not running" : "Not running · \(seenText)")).font(.caption2).foregroundStyle(a.inTmux ? Theme.cli(a.cli) : .secondary)
                 }
                 Spacer()
             }
@@ -753,9 +775,9 @@ private struct UsageTab: View {
             }
             ForEach(a.limits) { l in
                 HStack(spacing: 8) {
-                    Text(limitName(l.name)).font(.caption).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
-                    Meter(pct: l.pct, height: 6)
-                    Text(l.pct >= 100 ? "full" : "\(Int(l.pct.rounded()))%")
+                    Text(limitName(l)).font(.caption).foregroundStyle(.secondary).frame(width: 112, alignment: .leading)
+                    Meter(pct: l.off == true ? 0 : l.pct, height: 6)
+                    Text(l.off == true ? "off" : l.pct >= 100 ? "full" : "\(Int(l.pct.rounded()))%")
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(Theme.level(l.pct))
                         .frame(width: 40, alignment: .trailing)
@@ -770,8 +792,10 @@ private struct UsageTab: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(a.inTmux ? Theme.cli(a.cli).opacity(0.35) : Theme.line))
     }
 
-    private func limitName(_ n: String) -> String {
-        ["5h": "5-hour", "wk": "Weekly", "mo": "Monthly", "dy": "Daily", "$": "Spend", "gem": "Gemini", "c+g": "Claude+GPT"][n] ?? n
+    private func limitName(_ l: AccountLimit) -> String {
+        let window = ["5h": "5-hour", "wk": "Weekly", "mo": "Monthly", "dy": "Daily", "$": "Spend", "gem": "Gemini", "c+g": "Claude+GPT"][l.name] ?? l.name
+        guard let g = l.group else { return window }
+        return "\(["gem": "Gemini", "c+g": "Claude+GPT"][g] ?? g) \(window.lowercased())"
     }
 
     private func limitCard(_ l: UsageLimit) -> some View {
@@ -1092,7 +1116,8 @@ private struct PaneViewerSheet: View {
     /// Fetches what the current view shows: the live screen, or the newest piece of the chat.
     private func refreshCurrent() async {
         if mode == "terminal" {
-            output = await client.fetchPane(id: peer.id)
+            let text = await client.fetchPane(id: peer.id)
+            if mode == "terminal" { output = text }
             return
         }
         let raw = await client.fetchPane(id: "\(peer.id)-chat-last")

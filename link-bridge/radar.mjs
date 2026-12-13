@@ -41,7 +41,7 @@ const PASSIVE = process.env.RADAR_PASSIVE === '1'
 const WIN = process.platform === 'win32'
 
 // ---------- pure helpers (tested) ----------
-export const AI_CMD = /^(claude|codex|agy|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
+export const AI_CMD = /^(claude|codex|agy(?:-real)?|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
 // Text an agent shows while it waits for the person (Claude Code, Codex, agy permission prompts).
 const WAITING = /Do you want to|Allow (command|this|once)|Approve\b|\(y\/n\)|\[y\/N\]|Press enter to confirm|❯ 1\. Yes|Waiting for (your )?approval/i
 
@@ -144,7 +144,7 @@ async function scanCrew() {
     if (!pane || pane === S.self) continue
     const peer = peers.get(pane)
     if (!peer && !AI_CMD.test(cmd || '')) continue
-    const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : cmd)
+    const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : String(cmd || '').replace(/-real$/i, '').toLowerCase())
     const text = await run('tmux', ['capture-pane', '-p', '-t', pane, '-S', '-20'])
     const { state, hash } = paneState(text, S.hashes.get(pane))
     S.hashes.set(pane, hash)
@@ -232,8 +232,11 @@ export function readCodexUsage(home) {
   try {
     const size = fs.statSync(f).size, len = Math.min(size, 400000)
     const fd = fs.openSync(f, 'r'), buf = Buffer.alloc(len)
-    fs.readSync(fd, buf, 0, len, size - len)
-    fs.closeSync(fd)
+    try {
+      fs.readSync(fd, buf, 0, len, size - len)
+    } finally {
+      fs.closeSync(fd)
+    }
     const u = parseCodexLimits(buf.toString('utf8'))
     return u && { ...u, at: fs.statSync(f).mtimeMs }
   } catch { return null }
@@ -246,8 +249,9 @@ export function parseAgyUsage(text) {
     const short = n => (/gemini/i.test(n) ? 'gemini' : /claude|gpt/i.test(n) ? 'clau/gpt' : String(n).toLowerCase().slice(0, 8))
     const out = []
     for (const g of groups) for (const b of g.buckets || []) {
-      if (b.disabled || typeof b.remaining_fraction !== 'number') continue // switched-off bucket
-      out.push({ group: short(g.name), name: b.window === 'weekly' ? 'week' : /5h|five/i.test(`${b.id} ${b.window}`) ? '5h' : String(b.window || ''), pct: Math.round((1 - b.remaining_fraction) * 100), resetsAt: b.reset_time || null })
+      if (typeof b.remaining_fraction !== 'number' && !b.disabled) continue
+      // A switched-off bucket (agy turns the 5-hour limit off at times) is kept as off, so both windows always show.
+      out.push({ group: short(g.name), name: b.window === 'weekly' ? 'week' : /5h|five/i.test(`${b.id} ${b.window}`) ? '5h' : String(b.window || ''), pct: b.disabled ? 0 : Math.round((1 - b.remaining_fraction) * 100), resetsAt: b.disabled ? null : b.reset_time || null, ...(b.disabled ? { off: true } : {}) })
     }
     return out
   } catch { return null }
@@ -264,7 +268,8 @@ async function scanTmuxAccounts() {
     const seen = [{ pid: root, cli: procs.find(p => p.pid === root)?.cli || '' }]
     for (let i = 0; i < seen.length && i < 30; i++) for (const k of kids.get(seen[i].pid) || []) seen.push(k)
     for (const p of seen) {
-      const cli = p.cli === 'claude' || /^\d+\.\d+/.test(p.cli) ? 'claude' : p.cli === 'codex' ? 'codex' : p.cli === 'agy' ? 'agy' : ''
+      const base = p.cli.replace(/-real$/i, '').toLowerCase()
+      const cli = base === 'claude' || /^\d+\.\d+/.test(base) ? 'claude' : base === 'codex' ? 'codex' : base === 'agy' ? 'agy' : ''
       if (!cli) continue
       const account = cli === 'agy' ? agyAccount() : accountFromEnv(cli, envFromPs(await run('ps', ['eww', '-o', 'command=', '-p', String(p.pid)])))
       set.add(`${cli}:${account}`)
@@ -330,10 +335,12 @@ export function readUsage(dir = path.join(LINK_HOME, 'usage'), now = Date.now())
   return out.sort((a, z) => z.at - a.at)
 }
 
+const parseTs = v => (typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v)) ? Number(v) * (Number(v) < 1e12 ? 1000 : 1) : Date.parse(v))
+
 // "in 2h13m" / "Fri 09:00" for a reset time in epoch seconds or an ISO string.
 export const resetIn = (v, now = Date.now()) => {
   if (!v) return ''
-  const t = typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v)) ? Number(v) * (Number(v) < 1e12 ? 1000 : 1) : Date.parse(v)
+  const t = parseTs(v)
   const ms = t - now
   if (!(ms > 0)) return 'now'
   const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000)
@@ -387,8 +394,13 @@ async function running(script) {
   return Boolean((await run('pgrep', ['-f', script])).trim())
 }
 function startScript(script, log) {
+  fs.mkdirSync(LINK_HOME, { recursive: true })
   const fd = fs.openSync(path.join(LINK_HOME, log), 'a')
-  spawn(process.execPath, [path.join(HERE, script)], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true }).unref()
+  try {
+    spawn(process.execPath, [path.join(HERE, script)], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true }).unref()
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 // LAN: lan.mjs kept alive; other machines' sessions are the peers it writes with remote: true.
@@ -440,7 +452,7 @@ async function control(action) {
     return
   }
   killArmed = 0
-  const focused = focusedPaneFrom(await run('tmux', ['list-panes', '-t', S.self || '', '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self)
+  const focused = focusedPaneFrom(await run('tmux', ['list-panes', ...(S.self ? ['-t', S.self] : []), '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self)
   // Resizing ◀ ▶ moves the sidebar edge; the others act on the pane you last used.
   const item = focused && !/^resize-(left|right)$/.test(action) ? { pane: focused, cwd: (await run('tmux', ['display-message', '-p', '-t', focused, '#{pane_current_path}'])).trim() } : null
   const res = await tmuxControlAction(action, item, { tmuxSidebar: true, selfPane: S.self, dir: os.homedir() })
@@ -497,17 +509,27 @@ export function render(st, cols, rows, now = Date.now()) {
   const hidden = accts.length - shown.length
   head('USAGE')
   if (!accts.length) L.push(`${C.dim} waiting for a statusline${C.r}`)
-  const shortReset = v => { const r = resetIn(v, now); return /^\d+h|^\d+m|now/.test(r) ? r.replace(/(\d+h)\d+m/, '$1') : `${Math.max(1, Math.round(((typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v)) - now) / 86400000))}d` }
+  const shortReset = v => { const r = resetIn(v, now); if (/^\d+h|^\d+m|now/.test(r)) return r.replace(/(\d+h)\d+m/, '$1'); const t = parseTs(v); return Number.isFinite(t) ? `${Math.max(1, Math.round((t - now) / 86400000))}d` : '' }
   const mini = Math.max(3, Math.min(8, Math.floor((W - 13) / 2) - 9))
   for (const a of shown) {
     const label = a.account === 'main' ? a.cli : `${a.cli}·${a.account}`
-    const parts = a.limits.slice(0, 2).map(l => {
+    const part = l => {
       const f = Math.min(1, Math.max(0, l.pct / 100))
+      if (l.off) return `${l.name} ${C.dim}off${C.r}`
       if (l.pct >= 100) return `${l.name} ${C.red}${C.b}full${C.r}${l.resetsAt ? `${C.dim}↻${shortReset(l.resetsAt)}${C.r}` : ''}`
       return `${l.name} ${tone(f)}${bar(f, mini)}${C.r}${`${Math.round(l.pct)}%`.padStart(4)}`
-    })
+    }
     const dot = a.inTmux ? `${C.g}●${C.r}` : `${C.dim}○${C.r}`
-    L.push(` ${dot} ${C.b}${label.padEnd(9)}${C.r}${parts.length ? parts.join(' ') : `${C.dim}no data yet${C.r}`}`)
+    const groups = [...new Set(a.limits.map(l => l.group).filter(Boolean))]
+    if (groups.length) {
+      // agy: one line per model group, weekly and 5-hour side by side.
+      L.push(` ${dot} ${C.b}${label}${C.r}`)
+      const cell = t => t + ' '.repeat(Math.max(0, 3 + mini + 4 - strWidth(t)))
+      for (const g of groups) L.push(`   ${g.padEnd(7)}${a.limits.filter(l => l.group === g).slice(0, 2).map(l => cell(part(l))).join(' ')}`)
+    } else {
+      const parts = a.limits.slice(0, 2).map(part)
+      L.push(` ${dot} ${C.b}${label.padEnd(9)}${C.r}${parts.length ? parts.join(' ') : `${C.dim}no data yet${C.r}`}`)
+    }
   }
   if (hidden > 0 || st.showAllAccounts) {
     const any = accts.some(x => x.inTmux) && accts.length > accts.filter(x => x.inTmux).length
@@ -655,7 +677,7 @@ async function main() {
       rebuildAccounts()
       if (n % 5 === 0) await sampleInfo()
       if (n % 10 === 0) await sampleSlow()
-      if (n % 80 === 2) sampleAiUsage().then(draw) // about every 2 minutes; agy usage takes a few seconds
+      if (n % 80 === 2) sampleAiUsage().then(draw).catch(() => {}) // about every 2 minutes; agy usage takes a few seconds
       if (n % 4 === 0) await sampleGit()
       if (n % 7 === 0) await checkRelay()
       if (n % 7 === 3) await checkLan()
@@ -679,6 +701,7 @@ async function main() {
   process.stdin.setRawMode(true)
   process.stdin.resume()
   process.stdin.on('data', async buf => {
+    try {
     const s = buf.toString()
     const m = s.match(/\x1b\[<(\d+);(\d+);(\d+)M/)
     const scrollBy = d => { S.scroll = Math.min(S.scrollMax || 0, Math.max(0, (S.scroll || 0) + d)); draw() }
@@ -722,8 +745,9 @@ async function main() {
     }
     if (s === 'm') {
       // The room opens as the bottom half of the sidebar, where the focus timer used to be.
-      const dir = (await run('tmux', ['display-message', '-p', '-t', focusedPaneFrom(await run('tmux', ['list-panes', '-t', S.self || '', '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self) || S.self || '', '#{pane_current_path}'])).trim() || os.homedir()
-      await run('tmux', ['split-window', '-v', '-l', '50%', '-t', S.self || '', '-c', dir, `'${process.execPath}' '${path.join(HERE, 'room.mjs')}'`])
+      const fp = focusedPaneFrom(await run('tmux', ['list-panes', ...(S.self ? ['-t', S.self] : []), '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self) || S.self
+      const dir = (await run('tmux', ['display-message', '-p', ...(fp ? ['-t', fp] : []), '#{pane_current_path}'])).trim() || os.homedir()
+      await run('tmux', ['split-window', '-v', '-l', '50%', ...(S.self ? ['-t', S.self] : []), '-c', dir, `'${process.execPath}' '${path.join(HERE, 'room.mjs')}'`])
       S.flash = 'room opened'
       S.flashAt = Date.now()
     }
@@ -733,6 +757,7 @@ async function main() {
       await checkRelay({ force: true })
     }
     draw()
+    } catch {}
   })
 }
 
