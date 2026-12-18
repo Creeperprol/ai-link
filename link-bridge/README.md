@@ -18,6 +18,7 @@ State is plain files under `~/.ai-link` (override with `LINK_HOME`). Nothing lea
 | `link_report` | Worker: send a task's result back |
 | `link_board` | Host: show tasks; `clear` drops finished ones |
 | `link_rename` | Host: rename a worker as listed here |
+| `link_usage` | Show cached rate-limit usage, reset times, emails, and best account per CLI (`~/.ai-link/usage-accounts.json`) |
 
 A worker only obeys tasks and renames from the registered host. Sessions that stop (or stop answering for 60s) leave the list.
 
@@ -47,7 +48,7 @@ Codex asks before each MCP call; for hands-off use add `default_tools_approval_m
 
 ## Radar: the tmux left sidebar (`radar.mjs`)
 
-`tmux-open.sh` and `link-workspace.sh` (Windows: `tmux-open.ps1`) put **Radar** in the left pane instead of the old picker. It redraws every 1.5 s:
+Run `../install.sh` once after cloning so Terminal opens into tmux with **Radar** (`tmux-radar.sh`, `NO_TMUX=1` skips auto-start once) and every new tmux session gets a view-only (`RADAR_PASSIVE=1`) Radar sidebar. `tmux-open.sh` and `link-workspace.sh` (Windows: `tmux-open.ps1`) also put **Radar** in the left pane. It redraws every 1.5 s:
 
 - **CONTROL**: the tmux control panel as click buttons: `+pane`, `│split`, `─split`, `zoom`, `◀ ▶ ▲ ▼` (resize), `kill` (click twice). They act on the pane you used last.
 - **CREW**: every AI pane in tmux, working / idle / **NEEDS YOU** (a permission prompt at the bottom of its screen). A change rings the bell once; click a row to jump there.
@@ -95,6 +96,10 @@ Sessions on the other machine then show up in `link_peers` as `name [cli] folder
 - **Firewall.** If the macOS firewall is on, allow incoming connections for `node` when asked.
 - **Options.** `LINK_LAN_KEY` (instead of the key file), `LINK_LAN_UDP`, `LINK_LAN_HTTP`, `LINK_LAN_BROADCAST=0` (only `LINK_LAN_PEERS`).
 - **Verified:** the test runs two machines (two homes, two `lan.mjs`) and checks that peers appear on both sides, a message and a task cross, the result comes back to the host's board, and an unsigned packet is refused. Not yet run on two physical Macs.
+
+## Account usage (`link_usage`)
+
+Any session can call `link_usage` (referenced by `link_peers`) to inspect cached 5-hour, weekly, and monthly limits, reset times, emails, and active `agy` profile across all configured accounts (excluding removed accounts), plus a per-CLI summary of which account has the most remaining headroom.
 
 ## Test
 

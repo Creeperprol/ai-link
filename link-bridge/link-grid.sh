@@ -9,13 +9,15 @@
 #     -m MIX      which CLI per pane: "claude", "codex", "agy" or "mix" = alternate codex, agy, ... (default mix)
 #     -M MODEL    model for claude panes (default sonnet; e.g. haiku, opus)
 #     -a          attach to the session when done (default: just print how to)
+#     -R          omit the left-side Radar sidebar
 # Workers are named <cli>-<n> (claude-1, codex-2, agy-3, ...). Codex runs with the approval and sandbox bypass flag; agy runs with --dangerously-skip-permissions.
 set -euo pipefail
-DIR="$PWD"; SESSION="link-grid"; COUNT=4; MIX="mix"; MODEL="sonnet"; ATTACH=0
-while getopts "d:s:n:m:M:a" o; do
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+DIR="$PWD"; SESSION="link-grid"; COUNT=4; MIX="mix"; MODEL="sonnet"; ATTACH=0; SIDEBAR=1
+while getopts "d:s:n:m:M:aR" o; do
   case "$o" in
-    d) DIR="$OPTARG" ;; s) SESSION="$OPTARG" ;; n) COUNT="$OPTARG" ;; m) MIX="$OPTARG" ;; M) MODEL="$OPTARG" ;; a) ATTACH=1 ;;
-    *) sed -n '2,15p' "$0"; exit 2 ;;
+    d) DIR="$OPTARG" ;; s) SESSION="$OPTARG" ;; n) COUNT="$OPTARG" ;; m) MIX="$OPTARG" ;; M) MODEL="$OPTARG" ;; a) ATTACH=1 ;; R) SIDEBAR=0 ;;
+    *) sed -n '2,16p' "$0"; exit 2 ;;
   esac
 done
 case "$COUNT" in [1-8]) ;; *) echo "-n must be 1 to 8" >&2; exit 2 ;; esac
@@ -43,6 +45,11 @@ for i in $(seq 2 "$COUNT"); do
 done
 tmux select-layout -t "$SESSION" tiled >/dev/null
 tmux set-option -t "$SESSION" pane-border-status top >/dev/null
+if [ "$SIDEBAR" = 1 ] && [ -x "$HERE/tmux-radar.sh" ]; then
+  "$HERE/tmux-radar.sh" --sidebar "$SESSION" -w 32 -d "$DIR"
+elif [ "$SIDEBAR" = 0 ]; then
+  tmux set-option -t "=$SESSION" @no_radar 1 >/dev/null 2>&1 || true
+fi
 echo "$COUNT panes in tmux session '$SESSION' ($MIX). Attach: tmux attach -t $SESSION   Stop: tmux kill-session -t $SESSION"
 [ "$ATTACH" = 1 ] && exec tmux attach -t "$SESSION"
 exit 0

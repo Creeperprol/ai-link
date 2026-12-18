@@ -117,7 +117,16 @@ if [ "$COUNT" -gt 1 ]; then
 fi
 
 if [ "$SIDEBAR" = 1 ]; then
-  tmux split-window -hb -f -t "$MAIN" -l 32 -c "$DIR" "'$NODE_BIN' '$HERE/radar.mjs'"
+  if [ -x "$HERE/tmux-radar.sh" ]; then
+    "$HERE/tmux-radar.sh" --sidebar "$SESSION" -w 32 -d "$DIR"
+  else
+    tmux split-window -hb -f -t "$MAIN" -l 32 -c "$DIR" "'$NODE_BIN' '$HERE/radar.mjs'"
+  fi
+else
+  tmux set-option -t "=$SESSION" @no_radar 1 >/dev/null 2>&1 || true
+  for rp in $(tmux list-panes -s -t "=$SESSION:" -F '#{pane_id}	#{pane_title} #{pane_start_command}' 2>/dev/null | awk '/radar/ { print $1 }'); do
+    [ "$rp" != "$MAIN" ] && tmux kill-pane -t "$rp" 2>/dev/null || true
+  done
 fi
 
 tmux select-pane -t "$MAIN"

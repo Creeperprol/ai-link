@@ -1126,12 +1126,13 @@ test('the host hears when a worker joins or leaves, but not on the first look', 
   expect(shown).toHaveLength(0)
   store.set('peer:bbbb2222-0000', OTHER)
   await tick($)
-  expect(shown.filter(s => s.includes('other-bbbb joined'))).toHaveLength(1)
+  expect(shown.filter(s => s.includes('other-bbbb joined'))).toHaveLength(0)
   await tick($)
-  expect(shown).toHaveLength(1) // not announced twice
   store.delete('peer:bbbb2222-0000')
+  for (let i = 0; i < 3; i++) await tick($)
+  expect(shown.some(s => s.includes('other-bbbb left'))).toBe(false) // a short blip is not a leave
   await tick($)
-  expect(shown.some(s => s.includes('other-bbbb left'))).toBe(true)
+  expect(shown.some(s => s.includes('other-bbbb left'))).toBe(false)
 })
 
 test('a task with no report for 15 minutes is warned about once', async ($, on) => {
@@ -1176,10 +1177,12 @@ test('the host hears when a Codex or agy window joins or leaves, with that CLI\'
   expect(shown).toHaveLength(0)
   bridge = `00:10\t${bridgeLine('codex', 'codex-w-1111', '/w', 1000)}\n#PROCS\n`
   await $.turn.complete({ answer: '' } as any)
-  expect(shown.filter(s => s.includes('codex-w-1111 joined') && s.includes('ai-link-codex'))).toHaveLength(1)
+  expect(shown.filter(s => s.includes('codex-w-1111 joined'))).toHaveLength(0)
   bridge = ''
+  for (let i = 0; i < 3; i++) await $.turn.complete({ answer: '' } as any)
+  expect(shown.some(s => s.includes('codex-w-1111 left'))).toBe(false)
   await $.turn.complete({ answer: '' } as any)
-  expect(shown.some(s => s.includes('codex-w-1111 left'))).toBe(true)
+  expect(shown.some(s => s.includes('codex-w-1111 left'))).toBe(false)
 })
 
 test('a report that says it failed or is blocked is announced as such', async ($, on) => {

@@ -1,6 +1,7 @@
 #!/bin/bash
 # One tmux window: left 40% = codex (top) + agy (bottom), right 60% = one big claude.
 set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
 S=link-trio; DIR="$HOME"; MODEL=sonnet
 tmux kill-session -t "$S" 2>/dev/null || true
 CODEX="codex --dangerously-bypass-approvals-and-sandbox -C '$DIR' -c 'mcp_servers.link.env.LINK_NAME=\"codex-1\"' -c \"mcp_servers.link.env.LINK_PANE=\\\"\$TMUX_PANE\\\"\""
@@ -9,5 +10,6 @@ BIG=$(tmux new-session -d -s "$S" -x 220 -y 60 -c "$DIR" -P -F '#{pane_id}' "env
 LEFT=$(tmux split-window -hb -t "$BIG" -l 40% -c "$DIR" -P -F '#{pane_id}' "$CODEX")
 tmux split-window -v -t "$LEFT" -l 50% -c "$DIR" "$AGY"
 tmux set-option -t "$S" pane-border-status top >/dev/null
+[ -x "$HERE/tmux-radar.sh" ] && "$HERE/tmux-radar.sh" --sidebar "$S" -w 32 -d "$DIR"
 tmux select-pane -t "$BIG"
 echo "trio in tmux session '$S'"

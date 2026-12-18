@@ -1,6 +1,7 @@
 #!/bin/bash
 # One tmux window: left 75% = 3 rows x 4 cols (codex / claude / agy), right 25% = one big claude.
 set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
 S=link-grid; DIR="$HOME"; MODEL=sonnet
 tmux kill-session -t "$S" 2>/dev/null || true
 
@@ -24,5 +25,6 @@ fill_row "$ROW1" codex_cmd
 fill_row "$ROW2" claude_cmd
 fill_row "$ROW3" agy_cmd
 tmux set-option -t "$S" pane-border-status top >/dev/null
+[ -x "$HERE/tmux-radar.sh" ] && "$HERE/tmux-radar.sh" --sidebar "$S" -w 32 -d "$DIR"
 tmux select-pane -t "$BIG"
 echo "12 small + 1 big claude in tmux session '$S'"

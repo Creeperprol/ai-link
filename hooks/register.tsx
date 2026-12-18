@@ -40,7 +40,7 @@ const ago = (ms: number) => {
 const base = (cwd: string) => cwd.split(/[\\/]+/).filter(Boolean).pop() ?? 'session'
 
 // The default name of a session: claude-<id>, like codex-<id> and agy-<id> from the bridge. The folder is not part of it (it shows beside the name in the pane), so a user name or a project path never ends up in a session name.
-const defaultName = (_cwd: string, id: string) => `claude-${id.slice(0, 4)}`
+const defaultName = (_cwd: string, id: string, pane?: string) => (pane && /^%\d+$/.test(pane) ? `claude-${pane.slice(1)}` : `claude-${id.slice(0, 4)}`)
 
 async function listPeers($: any, selfId: string): Promise<Peer[]> {
   const now = await $.clock.now()
@@ -170,7 +170,7 @@ async function getMe($: any): Promise<Me | null> {
     const id = String(await $.session.id())
     if (known && known.id === id) return known
     const cwd = await $.session.cwd()
-    const who: Me = { id, name: ((await $.store.get(`name:${id}`)) as string | undefined) || defaultName(cwd, id) }
+    const who: Me = { id, name: ((await $.store.get(`name:${id}`)) as string | undefined) || defaultName(cwd, id, await paneOf($)) }
     await update($, me, () => who)
     await announce($, who, cwd)
     return who
@@ -457,6 +457,26 @@ const startTurn = async ($: any) => {
 let knownPeers: Map<string, string> | null = null
 let knownCli: Map<string, { cli: string; name: string }> | null = null
 const warnedStale = new Set<string>()
+// A peer must be missing this many looks in a row before "left" is announced: a busy worker can skip a heartbeat,
+// and announcing every blip made sessions look like they kept leaving and joining.
+const LEFT_AFTER_LOOKS = 4
+const missing = new Map<string, number>()
+async function settle<V>($: any, known: Map<string, V>, seen: Map<string, V>, tag: string, text: (k: string, v: V) => string, logo?: (v: V) => string): Promise<Map<string, V>> {
+  const next = new Map(seen)
+  for (const k of seen.keys()) missing.delete(tag + k)
+  for (const [k, v] of known) {
+    if (seen.has(k)) continue
+    const n = (missing.get(tag + k) ?? 0) + 1
+    if (n >= LEFT_AFTER_LOOKS) {
+      missing.delete(tag + k)
+      await notify($, text(k, v), logo ? logo(v) : undefined)
+    } else {
+      missing.set(tag + k, n)
+      next.set(k, v) // still counted as here until it has been gone long enough
+    }
+  }
+  return next
+}
 async function watchBoard($: any) {
   const who = await getMe($)
   if (!who || !(await isHost($, who))) {
@@ -466,17 +486,10 @@ async function watchBoard($: any) {
   }
   const now = await $.clock.now()
   const seen = new Map((await listPeers($, who.id)).map(p => [p.id, p.name] as const))
-  if (knownPeers) {
-    for (const [id, name] of seen) if (!knownPeers.has(id)) await notify($, `ai-link: ${name} joined`)
-    for (const [id, name] of knownPeers) if (!seen.has(id)) await notify($, `ai-link: ${name} left`)
-  }
+  // No joined/left notifications (user, 2026-12-17): only finished work notifies.
   knownPeers = seen
   // Codex and agy windows come from the link-bridge registry; each is announced with its own logo.
   const cliSeen = new Map((await bridgePeers($, now)).filter(b => b.cli !== 'claude').map(b => [`${b.cli}:${b.name}`, { cli: b.cli, name: b.name }] as const))
-  if (knownCli) {
-    for (const [k, c] of cliSeen) if (!knownCli.has(k)) await notify($, `ai-link: ${c.name} joined`, c.cli)
-    for (const [k, c] of knownCli) if (!cliSeen.has(k)) await notify($, `ai-link: ${c.name} left`, c.cli)
-  }
   knownCli = cliSeen
   for (const t of (await read($, tasks)) as Task[]) {
     if (isStale(t, now) && !warnedStale.has(t.id)) {
@@ -736,7 +749,7 @@ export const register: Register = (on, options) => {
         return undefined
       }
     }
-    let name = options.name ? String(options.name) : ((await $.store.get(`name:${id}`)) as string | undefined) || (await envName()) || defaultName(cwd, id)
+    let name = options.name ? String(options.name) : ((await $.store.get(`name:${id}`)) as string | undefined) || (await envName()) || defaultName(cwd, id, await paneOf($))
     // /clear starts a new session id: carry the name and the host role over from the one it replaced.
     const carried = (e as { source?: string }).source === 'clear' ? await takeHandoff($, cwd) : null
     if (carried && !options.name) name = carried.name
@@ -1319,7 +1332,8 @@ export const register: Register = (on, options) => {
       const started = turnStartedAt
       turnStartedAt = 0
       const took = started ? (await $.clock.now()) - started : 0
-      if (took >= TURN_NOTIFY_MS) await notify($, `${who?.name ?? 'Claude'} finished (${Math.round(took / 1000)}s)`)
+      // Only the host announces its own long turns; other sessions stayed noisy ("random Claude finished").
+      if (took >= TURN_NOTIFY_MS && who && (await isHost($, who))) await notify($, `${who.name} finished (${Math.round(took / 1000)}s)`)
     } catch {
       // a failed heartbeat must never affect the turn
     }

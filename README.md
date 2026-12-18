@@ -22,6 +22,19 @@ Pair it with [session-usage](https://github.com/Creeperprol/session-usage) for t
 
 `/spawn` opens a Terminal.app window on macOS and, on Windows, a Windows Terminal tab (a plain PowerShell window when Windows Terminal is not installed); Switch to raises the session's window on both (on Windows by window pid, so tabs of one Windows Terminal window cannot be told apart). The Windows paths are untested; see `link-bridge/README.md`. Load it as a Claude Code mod from this folder.
 
+## Install / Quick start
+
+**macOS / Linux:**
+
+```sh
+git clone https://github.com/Creeperprol/ai-link.git ~/.claude/mods/ai-link
+~/.claude/mods/ai-link/install.sh
+```
+
+`install.sh` links `tmux-radar` into `~/.local/bin`, configures `~/.tmux.conf` so every new tmux session gets the Radar sidebar, sets Terminal.app / iTerm2 to start in tmux with Radar (skip once with `NO_TMUX=1`, or opt out with `--no-autostart`), registers the `link` MCP server in Claude Code / Codex / agy, and installs the `share` skill. Supports `--dry-run`, `--no-start`, and `--uninstall`.
+
+**Windows:** see [`link-bridge/windows-setup.ps1`](link-bridge/windows-setup.ps1).
+
 ## Commands and tools
 
 | Slash command | Model tool | What it does |

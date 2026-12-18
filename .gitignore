@@ -1,3 +1,8 @@
 .claude-plugin/types/
 node_modules/
 .DS_Store
+.build/
+xcuserdata/
+*.xcuserstate
+*.bak-ai-link
+ai-mac/dist/

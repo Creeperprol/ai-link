@@ -21,15 +21,51 @@ export default {
 
 const STALE_MS = 20000
 const MAX_QUEUE = 50
+const MAX_FILE_SIZE = 20 * 1024 * 1024
+const MAX_CHUNK_SIZE = 1024 * 1024
+const FILE_TTL_MS = 60 * 60 * 1000
+
+const memoryStorage = () => {
+  const map = new Map()
+  return {
+    get: async k => map.get(k),
+    put: async (k, v) => { map.set(k, v) },
+    delete: async k => {
+      if (Array.isArray(k)) { for (const key of k) map.delete(key) }
+      else map.delete(k)
+    },
+    list: async ({ prefix = '' } = {}) => {
+      const out = new Map()
+      for (const [k, v] of map) if (k.startsWith(prefix)) out.set(k, v)
+      return out
+    },
+  }
+}
 
 export class Hub {
-  constructor() {
+  constructor(state = null) {
+    this.storage = state?.storage || memoryStorage()
     this.status = null // last sync from the Mac
     this.updatedAt = 0
     this.panes = new Map() // id -> { output, at }
     this.watch = new Map() // id -> until (ms), set when the app opens a pane
     this.queue = [] // commands waiting for the agent
     this.seq = 0
+  }
+
+  async deleteFileData(fid) {
+    const chunks = await this.storage.list({ prefix: `file:${fid}:` })
+    const keys = [`filemeta:${fid}`, ...chunks.keys()]
+    if (keys.length) await this.storage.delete(keys)
+  }
+
+  async cleanupExpiredFiles(now) {
+    const metas = await this.storage.list({ prefix: 'filemeta:' })
+    for (const [, meta] of metas) {
+      if (meta && now - (meta.createdAt || 0) > FILE_TTL_MS) {
+        await this.deleteFileData(meta.fid)
+      }
+    }
   }
 
   enqueue(cmd) {
@@ -42,12 +78,14 @@ export class Hub {
     const url = new URL(req.url)
     const p = url.pathname
     const now = Date.now()
+    await this.cleanupExpiredFiles(now)
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
 
     if (p === '/agent/sync' && req.method === 'POST') {
       const peers = Array.isArray(body.peers) ? body.peers : []
       const tasks = Array.isArray(body.tasks) ? body.tasks : []
-      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers, tasks, usage: body.usage || null }
+      const rooms = Array.isArray(body.rooms) ? body.rooms : []
+      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers, tasks, usage: body.usage || null, rooms, boss: Array.isArray(body.boss) ? body.boss : [], studios: Array.isArray(body.studios) ? body.studios : [], team: Array.isArray(body.team) ? body.team : [], teamModels: body.teamModels && typeof body.teamModels === 'object' ? body.teamModels : {}, files: Array.isArray(body.files) ? body.files : [] }
       this.updatedAt = now
       for (const [id, output] of Object.entries(body.panes || {})) this.panes.set(id, { output: id.endsWith('-preview') ? String(output).slice(0, 300000) : String(output).slice(-20000), at: now })
       const liveIds = new Set(peers.map(x => x.id))
@@ -103,6 +141,130 @@ export class Hub {
 
     if (p === '/api/spawn' && req.method === 'POST') {
       this.enqueue({ type: 'spawn', cli: String(body.cli || 'claude') })
+      return J({ ok: true })
+    }
+
+    if (p === '/api/room' && req.method === 'POST') {
+      const action = String(body.action || '')
+      if (!['start', 'say', 'stop'].includes(action)) return J({ error: 'invalid action' }, 400)
+      const room = String(body.room || '').trim().slice(0, 64)
+      const text = String(body.text || '').trim().slice(0, 4000)
+      const topic = String(body.topic || '').trim().slice(0, 1000)
+      const mode = String(body.mode || 'discuss').trim().slice(0, 32)
+      const panes = Array.isArray(body.panes) ? body.panes.map(x => String(x).trim()).filter(Boolean).slice(0, 12) : []
+      const rounds = Math.max(1, Math.min(10, Number(body.rounds) || 2))
+      if (action === 'start' && !topic) return J({ error: 'empty topic' }, 400)
+      if (action === 'say' && (!room || !text)) return J({ error: 'room and text required' }, 400)
+      if (action === 'stop' && !room) return J({ error: 'room required' }, 400)
+      const id = `r${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`
+      this.enqueue({ kind: 'room', type: 'room', id, action, room, text, topic, mode, panes, rounds })
+      return J({ ok: true, id })
+    }
+
+    if (p === '/api/boss' && req.method === 'POST') {
+      const action = String(body.action || '')
+      const goal = String(body.goal || '').trim().slice(0, 2000)
+      const roomId = String(body.roomId || '').trim().slice(0, 128)
+      if (action !== 'goal') return J({ error: 'invalid action' }, 400)
+      if (!goal) return J({ error: 'empty goal' }, 400)
+      this.enqueue({ kind: 'boss', type: 'boss', action: 'goal', goal, ...(roomId ? { roomId } : {}) })
+      return J({ ok: true })
+    }
+
+    if (p === '/api/studio' && req.method === 'POST') {
+      const action = String(body.action || '')
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 48)
+      const folder = String(body.folder || '').trim().slice(0, 1024)
+      const id = String(body.id || '').trim().slice(0, 128)
+      const dept = String(body.dept || '').trim().toUpperCase().slice(0, 12)
+      const delta = Number(body.delta)
+      let cmd
+      if (action === 'add') {
+        if (!name) return J({ error: 'studio name required' }, 400)
+        cmd = { action, name, ...(folder ? { folder } : {}) }
+      } else if (['rename', 'folder', 'delete', 'deptAdd', 'deptRemove', 'deptMove'].includes(action)) {
+        if (!id) return J({ error: 'studio id required' }, 400)
+        cmd = { action, id }
+        if (action === 'rename') {
+          if (!name) return J({ error: 'studio name required' }, 400)
+          cmd.name = name
+        } else if (action === 'folder') {
+          cmd.folder = folder
+        } else if (action === 'deptAdd' || action === 'deptRemove' || action === 'deptMove') {
+          if (!dept) return J({ error: 'department required' }, 400)
+          cmd.dept = dept
+          if (action === 'deptMove') {
+            if (delta !== -1 && delta !== 1) return J({ error: 'invalid department delta' }, 400)
+            cmd.delta = delta
+          }
+        }
+      } else return J({ error: 'invalid action' }, 400)
+      this.enqueue({ kind: 'studio', type: 'studio', ...cmd })
+      return J({ ok: true })
+    }
+
+    if (p === '/api/team' && req.method === 'POST') {
+      const action = String(body.action || '')
+      if (!['model', 'add', 'remove', 'start'].includes(action)) return J({ error: 'invalid action' }, 400)
+      const cmd = { action }
+      for (const key of ['pane', 'model', 'cli', 'name', 'workers', 'mix', 'dir', 'session']) {
+        if (body[key] !== undefined && body[key] !== null && String(body[key]) !== '') cmd[key] = String(body[key]).slice(0, key === 'dir' ? 1024 : 128)
+      }
+      if (action === 'model' && (!cmd.pane || !cmd.model)) return J({ error: 'pane and model required' }, 400)
+      if (action === 'remove' && !cmd.pane) return J({ error: 'pane required' }, 400)
+      if (action === 'add' && !cmd.cli) return J({ error: 'cli required' }, 400)
+      if (action === 'start' && cmd.workers && (!/^\d+$/.test(cmd.workers) || Number(cmd.workers) < 1 || Number(cmd.workers) > 8)) return J({ error: 'invalid workers' }, 400)
+      this.enqueue({ kind: 'team', type: 'team', ...cmd })
+      return J({ ok: true })
+    }
+
+    if (p === '/api/file/start' && req.method === 'POST') {
+      const name = String(body.name || '').trim().slice(0, 255)
+      const size = Number(body.size)
+      const rawTarget = body.target && typeof body.target === 'object' ? body.target : {}
+      const kind = String(rawTarget.kind || 'inbox')
+      if (!name) return J({ error: 'name required' }, 400)
+      if (!Number.isFinite(size) || size < 0 || size > MAX_FILE_SIZE) return J({ error: 'invalid size' }, 400)
+      if (!['studio', 'session', 'inbox'].includes(kind)) return J({ error: 'invalid target' }, 400)
+      const target = { kind, ...(rawTarget.id ? { id: String(rawTarget.id).slice(0, 128) } : {}) }
+      const note = String(body.note || '').trim().slice(0, 500)
+      const fid = `f${now.toString(36)}${Math.random().toString(36).slice(2, 7)}`
+      await this.storage.put(`filemeta:${fid}`, { fid, name, size, target, note, createdAt: now })
+      return J({ fid })
+    }
+
+    let fm = p.match(/^\/api\/file\/([\w-]+)\/done$/)
+    if (fm && req.method === 'POST') {
+      const fid = fm[1]
+      const meta = await this.storage.get(`filemeta:${fid}`)
+      if (!meta) return J({ error: 'file not found' }, 404)
+      const chunks = Number(body.chunks)
+      if (!Number.isInteger(chunks) || chunks < 0 || chunks > 100) return J({ error: 'invalid chunks' }, 400)
+      this.enqueue({ kind: 'file', type: 'file', fid, name: meta.name, size: meta.size, chunks, target: meta.target, note: meta.note })
+      return J({ ok: true, fid })
+    }
+
+    fm = p.match(/^\/api\/file\/([\w-]+)\/(\d+)$/)
+    if (fm && req.method === 'PUT') {
+      const [, fid, n] = fm
+      const meta = await this.storage.get(`filemeta:${fid}`)
+      if (!meta) return J({ error: 'file not found' }, 404)
+      const buf = await req.arrayBuffer()
+      if (buf.byteLength > MAX_CHUNK_SIZE) return J({ error: 'chunk too large' }, 413)
+      await this.storage.put(`file:${fid}:${n}`, new Uint8Array(buf))
+      return J({ ok: true, n: Number(n), bytes: buf.byteLength })
+    }
+
+    if (fm && req.method === 'GET') {
+      const [, fid, n] = fm
+      const chunk = await this.storage.get(`file:${fid}:${n}`)
+      if (!chunk) return J({ error: 'not found' }, 404)
+      return new Response(chunk, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+    }
+
+    fm = p.match(/^\/api\/file\/([\w-]+)$/)
+    if (fm && req.method === 'DELETE') {
+      await this.deleteFileData(fm[1])
       return J({ ok: true })
     }
 

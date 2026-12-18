@@ -82,7 +82,12 @@ case "$MODE" in
 esac
 
 MAIN_PANE=$(tmux new-session -d -s "$SESSION" -n "workspace" -x 220 -y 60 -c "$DIR" -P -F '#{pane_id}' "$FIRST_CMD")
-SIDEBAR_PANE=$(tmux split-window -hb -t "$MAIN_PANE" -l "$WIDTH" -c "$DIR" -P -F '#{pane_id}' "$PICKER_CMD")
+if [ -x "$HERE/tmux-radar.sh" ]; then
+  "$HERE/tmux-radar.sh" --sidebar "$SESSION" -w "$WIDTH" -d "$DIR"
+else
+  SIDEBAR_PANE=$(tmux split-window -hb -t "$MAIN_PANE" -l "$WIDTH" -c "$DIR" -P -F '#{pane_id}' "$PICKER_CMD")
+  tmux select-pane -t "$SIDEBAR_PANE" -T "radar" >/dev/null
+fi
 
 # In "all" mode, start Codex and agy in parked windows so clicking them on the left swaps them right in.
 if [ "$MODE" = "all" ]; then
@@ -92,7 +97,6 @@ fi
 
 tmux set-option -t "$SESSION" mouse on >/dev/null
 tmux set-option -t "$SESSION" pane-border-status top >/dev/null
-tmux select-pane -t "$SIDEBAR_PANE" -T "radar" >/dev/null
 tmux select-pane -t "$MAIN_PANE" -T "$FIRST_NAME" >/dev/null
 tmux select-pane -t "$MAIN_PANE" >/dev/null
 

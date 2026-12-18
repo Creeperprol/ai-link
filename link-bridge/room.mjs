@@ -14,7 +14,7 @@
 //            go/no-go file; an unresolved critical finding means NO-GO unless you override (press t, "override: ...").
 //
 //   node room.mjs                          ask for type, topic, members and rounds in this pane
-//   node room.mjs "topic" [--mode discuss|debate|work|review] [--roles a,b,c] [--rounds 2] [--panes %3,%4] [--out DIR]
+//   node room.mjs "topic" [--mode discuss|debate|work|review|present] [--style slides|talk] [--roles a,b,c] [--rounds 2] [--panes %3,%4] [--out DIR]
 //
 // Files: ~/.ai-link/rooms/<id>/{room.json,transcript.md}; the result goes to <out>/<mode>-<slug>.md (out = this folder).
 // Keys while the meeting runs: q leaves (the meeting stops; files stay), t talk (human discussion and review).
@@ -58,6 +58,7 @@ export const MODES = {
   debate: { label: 'AI debate', short: 'debate', file: 'debate', result: 'verdict' },
   work: { label: 'AI work', short: 'work', file: 'work', result: 'work report' },
   review: { label: 'Review', short: 'review', file: 'review', result: 'go/no-go' },
+  present: { label: 'Presentation', short: 'present', file: 'presentation', result: 'feedback' },
 }
 // Review roles: the first member presents, the others take these roles in turn.
 export const ROLES = ['security', 'tests', 'user']
@@ -84,7 +85,7 @@ export const turnOrder = (members, rounds) => Array.from({ length: Math.max(1, r
 
 const oneLine = s => String(s).replace(/\s+/g, ' ').trim()
 
-export function turnPrompt({ id, topic, name, file, round, rounds, others, mode = 'discuss', side = '', outDir = '', role = '' }) {
+export function turnPrompt({ id, topic, name, file, round, rounds, others, mode = 'discuss', side = '', outDir = '', role = '', style = 'slides' }) {
   const meeting = mode === 'meeting'
   const head = `[ROOM ${id}] ${MODES[modeOf(mode)].label}, ${meeting ? `turn ${round}, no round limit` : `round ${round} of ${rounds}`}. You are ${name}; also at the table: ${others.join(', ') || 'nobody'}.`
   const append = `then append exactly ONE line to the end of that file in this form: - **${name}:** <your turn, at most ${meeting ? 40 : 60} words> (use a shell append such as printf '%s\\n' "..." >> "${file}").`
@@ -104,6 +105,21 @@ export function turnPrompt({ id, topic, name, file, round, rounds, others, mode 
       ? `Change under review: "${topic}". You review it as the ${role.toUpperCase()} reviewer only. ${look} Read ${file}, ${append} Give findings for your role, each marked CRITICAL or MINOR. ${cite} End with your verdict: GO, GO WITH FIXES or NO-GO.`
       : `Change under review: "${topic}". You review it as the ${role.toUpperCase()} reviewer only. ${look} Read ${file}, ${append} Re-check after the presenter's answer: say which of your findings are resolved, which still stand, and your final verdict (GO, GO WITH FIXES or NO-GO). ${cite}`
   }
+  else if (mode === 'present') {
+    const roomDir = path.dirname(file)
+    const script = path.join(roomDir, 'script.md')
+    const slides = path.join(roomDir, 'slides.md')
+    if (role === 'presenter' && round === 1) {
+      const deckRule = style === 'slides'
+        ? `Also write slides to ${slides}, separated by lines containing exactly "---". Every slide starts with "# Title" and has no more than six bullets.`
+        : 'This is talk style: do not create slide files.'
+      task = `Presentation: "${topic}". You are the PRESENTER. Write a clear spoken script to ${script}. ${deckRule} Then deliver the presentation now as your turn, concisely covering the script's key points. Read ${file}, ${append} Do not edit other files.`
+    } else if (role === 'presenter') {
+      task = `Presentation: "${topic}". You are the PRESENTER answering the audience in the final round. Read ${file} and ${script}; answer each watcher question or feedback point directly. Do not create more slides. ${append} Do not edit other files.`
+    } else {
+      task = `Presentation: "${topic}". You are a WATCHER. Read ${file} and the presentation ${script}. Give exactly one useful question or piece of feedback about the presentation; be concise and specific. ${append} Do not edit other files.`
+    }
+  }
   else task = `Topic: "${topic}". Talk like people in a real meeting. The human (${HUMAN}) may also speak in the transcript: answer them first if they did. Read ${file}, ${append} Build on what the others said: agree, push back or add a concrete next step. Do not edit any other file and do not run other commands.`
   return oneLine(`${head} ${task} In chat reply only "."`)
 }
@@ -115,12 +131,13 @@ export function planPrompt({ id, topic, name, file, plan, mode = 'discuss' }) {
   if (mode === 'meeting') body = `the minutes to ${plan} as Markdown: "# ${topic}", "## Outcome" (two or three sentences: where the meeting landed and who won the argument), "## Positions" as "- <name>: <their final position>" lines, "## Agreed", "## Still disputed", "## Action items" as "- [ ] <owner>: <task>" lines.`
   else if (mode === 'debate') body = `the verdict to ${plan} as Markdown: "# ${topic}", "## Verdict" (which side won and why, judged fairly), "## Strongest FOR points", "## Strongest AGAINST points", "## What to do" as "- [ ] <task>" lines.`
   else if (mode === 'work') body = `the work report to ${plan} as Markdown: "# ${topic}", a short summary, "## Done" as "- <who>: <what> (<files>)" lines, "## Left to do" as "- [ ] <owner>: <task>" lines, "## Problems".`
+  else if (mode === 'present') body = `the feedback to ${plan} as Markdown: "# ${topic}", "## Score" with one overall score from 1 to 10, "## Strengths", "## Questions", and "## Improve". Summarize the watchers' feedback and the presenter's answers.`
   else body = `the plan to ${plan} as Markdown: "# ${topic}", a one-paragraph summary, "## Decisions", "## Action items" as "- [ ] <owner>: <task>" lines, "## Open questions".`
   return oneLine(`${head} ${body} Use only what was said and done in the meeting. Do not edit any other file. In chat reply only "."`)
 }
 
 // A short summary of the result file for the room panel: the section that holds the answer for each room type.
-const SUMMARY_FROM = { meeting: ['Outcome'], debate: ['Verdict'], review: ['Why'], work: ['Done'], discuss: ['Decisions', 'Action items'] }
+const SUMMARY_FROM = { meeting: ['Outcome'], debate: ['Verdict'], review: ['Why'], work: ['Done'], discuss: ['Decisions', 'Action items'], present: ['Score', 'Strengths', 'Questions', 'Improve'] }
 export function summaryOf(mode, text) {
   mode = modeOf(mode)
   const md = String(text || '')
@@ -327,19 +344,22 @@ function readPeers() {
   return byPane
 }
 
-export async function aiPanes(self = process.env.TMUX_PANE || '') {
-  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}'])
-  const peers = readPeers()
-  const list = []
-  for (const line of out.trim().split('\n')) {
-    const [pane, cmd] = line.split('\t')
+export async function aiPanes(self = process.env.TMUX_PANE || '', { tmux = run, peers = readPeers() } = {}) {
+  const out = await tmux('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{window_id}'])
+  const rows = out.trim().split('\n').filter(Boolean).map(l => l.split('\t'))
+  const selfWin = self ? (rows.find(([p]) => p === self)?.[2] || '') : ''
+  const same = []
+  const other = []
+  for (const [pane, cmd, win = ''] of rows) {
     if (!pane || pane === self) continue
     const peer = peers.get(pane)
     if (!peer && !AI_CMD.test(cmd || '')) continue
     const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : String(cmd || '').replace(/-real$/i, '').toLowerCase())
-    list.push({ pane, cli, name: peer?.name || `${cli}-${pane.slice(1)}` })
+    const item = { pane, cli, name: peer?.name || `${cli}-${pane.slice(1)}` }
+    if (selfWin && win === selfWin) same.push(item)
+    else other.push(item)
   }
-  return list
+  return [...same, ...other]
 }
 
 // Type one line into a pane. Codex needs a pause before Enter, or it takes Enter as part of a paste; a long line
@@ -359,10 +379,11 @@ export async function typeInto(pane, line, { tmux = run, wait = sleep } = {}) {
 }
 
 // ---------- meeting ----------
-export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles = ROLES, outDir = process.cwd(), onChange = () => {}, stopped = () => false, ending = () => false, onStart = () => {}, idleTurns = IDLE_TURNS, notify = notifyRoom, roomPane = process.env.TMUX_PANE || '' }) {
+export async function meet({ topic, members, rounds = 2, mode = 'discuss', style = 'slides', roles = ROLES, outDir = process.cwd(), roomsDir = ROOMS, onChange = () => {}, stopped = () => false, ending = () => false, onStart = () => {}, idleTurns = IDLE_TURNS, notify = notifyRoom, roomPane = process.env.TMUX_PANE || '', tmux = run, wait = sleep, log = console.log }) {
   mode = modeOf(mode)
+  style = style === 'talk' ? 'talk' : 'slides'
   const id = `r${Date.now().toString(36).slice(-5)}`
-  const dir = path.join(ROOMS, id)
+  const dir = path.join(roomsDir, id)
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, 'transcript.md')
   const plan = path.join(outDir, `${MODES[mode].file}-${slug(topic)}.md`)
@@ -371,8 +392,9 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   fs.writeFileSync(file, `# ${MODES[mode].label}: ${topic}\n\nMembers: ${members.map(m => m.name).join(', ')}${sideNote}${roleNote}\n\n`)
   const endless = mode === 'meeting'
   if (endless) humanSay(file, topic) // the human opens the meeting
-  const order = endless ? members : turnOrder(members, rounds)
-  const st = { id, mode, roles: mode === 'review' ? roles : undefined, topic, members, rounds: endless ? 0 : rounds, turns: endless ? 0 : order.length, turn: 0, status: 'talking', speaking: '', plan, dir, file, transcript: '', createdAt: Date.now() }
+  const order = endless ? members : mode === 'present' ? [...members, members[0]] : turnOrder(members, rounds)
+  const totalRounds = mode === 'present' ? 2 : rounds
+  const st = { id, mode, ...(mode === 'present' ? { style } : {}), roles: mode === 'review' ? roles : undefined, topic, members, rounds: endless ? 0 : totalRounds, turns: endless ? 0 : order.length, turn: 0, status: 'talking', speaking: '', plan, dir, file, transcript: '', createdAt: Date.now() }
   const save = () => {
     st.updatedAt = Date.now()
     st.transcript = fs.readFileSync(file, 'utf8')
@@ -395,23 +417,39 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
       ping({ event: 'reply', name: lastLine.who, cli: (members.find(x => x.name === lastLine.who) || {}).cli, text: lastLine.text })
     }
   }
+  const paneExists = async pane => {
+    if (!pane) return false
+    const out = await tmux('tmux', ['list-panes', '-a', '-F', '#{pane_id}'])
+    return out.trim().split('\n').includes(pane)
+  }
   const over = () => stopped() || ending()
   for (let i = 0; (endless || i < order.length) && !over(); i++) {
     const m = order[i % order.length]
     if (endless) {
       // Too many AI turns without the human: wait for them.
-      while (aiStreak(parseTranscript(fs.readFileSync(file, 'utf8'))) >= idleTurns && !over()) { if (st.status !== 'paused') { st.status = 'paused'; save(); ping({ event: 'paused', cli: members[0]?.cli }) } await sleep(700); save() }
+      while (aiStreak(parseTranscript(fs.readFileSync(file, 'utf8'))) >= idleTurns && !over()) { if (st.status !== 'paused') { st.status = 'paused'; save(); ping({ event: 'paused', cli: members[0]?.cli }) } await wait(700); save() }
       if (over()) break
       if (st.status === 'paused') st.status = 'talking'
+    }
+    if (!(await paneExists(m.pane))) {
+      log(`Skipping ${m.name} (${m.pane}): pane no longer exists`)
+      fs.appendFileSync(file, `- **${m.name}:** (no answer — pane ${m.pane} closed)\n`)
+      st.turn = i + 1
+      st.speaking = ''
+      save()
+      continue
     }
     st.turn = i + 1
     st.speaking = m.name
     save()
     const before = said(m.name), humansBefore = humans()
     const round = endless ? i + 1 : Math.floor(i / members.length) + 1
-    await typeInto(m.pane, turnPrompt({ id, topic, name: m.name, file, round, rounds, others: members.filter(o => o !== m).map(o => o.name), mode, side: sideOf(members, m.name), outDir, role: mode === 'review' ? roleOf(members, m.name, roles) : '' }))
+    const turnRole = mode === 'review'
+      ? roleOf(members, m.name, roles)
+      : mode === 'present' ? (m === members[0] ? 'presenter' : 'watcher') : ''
+    await typeInto(m.pane, turnPrompt({ id, topic, name: m.name, file, round, rounds: totalRounds, others: members.filter(o => o !== m).map(o => o.name), mode, side: sideOf(members, m.name), outDir, role: turnRole, style }), { tmux, wait })
     const end = Date.now() + (mode === 'work' && round > 1 ? WORK_TURN_MS : TURN_MS)
-    while (Date.now() < end && !over() && said(m.name) <= before) { await sleep(1000); save() }
+    while (Date.now() < end && !over() && said(m.name) <= before) { await wait(1000); save() }
     if (!over() && said(m.name) <= before) fs.appendFileSync(file, `- **${m.name}:** (no answer this turn)\n`)
     st.speaking = ''
     save()
@@ -419,13 +457,20 @@ export async function meet({ topic, members, rounds = 2, mode = 'discuss', roles
   }
   if (stopped()) { st.status = 'stopped'; save(); return st }
   const chair = chairOf(members, mode)
+  if (!(await paneExists(chair.pane))) {
+    log(`Skipping chair ${chair.name} (${chair.pane}): pane no longer exists`)
+    st.speaking = ''
+    st.status = `no ${MODES[mode].result} (chair pane ${chair.pane} closed)`
+    save()
+    return st
+  }
   st.status = `writing ${MODES[mode].result}`
   st.speaking = chair.name
   save()
-  await typeInto(chair.pane, planPrompt({ id, topic, name: chair.name, file, plan, mode }))
+  await typeInto(chair.pane, planPrompt({ id, topic, name: chair.name, file, plan, mode }), { tmux, wait })
   const end = Date.now() + PLAN_MS
-  while (Date.now() < end && !stopped() && !fs.existsSync(plan)) await sleep(1000)
-  await sleep(1500) // let the chair finish writing
+  while (Date.now() < end && !stopped() && !fs.existsSync(plan)) await wait(1000)
+  await wait(1500) // let the chair finish writing
   st.speaking = ''
   st.status = fs.existsSync(plan) ? 'done' : `no ${MODES[mode].result} (chair did not write it)`
   if (mode === 'review' && fs.existsSync(plan)) st.decision = decisionOf(fs.readFileSync(plan, 'utf8')) || 'UNCLEAR'
@@ -444,18 +489,49 @@ async function ask(q) {
 }
 
 function args(argv) {
-  const o = { rounds: 2, panes: null, out: process.cwd(), topic: '', mode: '' }
+  const o = { rounds: 2, panes: null, out: process.cwd(), topic: '', mode: '', style: 'slides' }
   const rest = []
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--rounds') o.rounds = Number(argv[++i]) || 2
     else if (argv[i] === '--panes') o.panes = String(argv[++i] || '').split(',').filter(Boolean)
     else if (argv[i] === '--out') o.out = path.resolve(argv[++i] || '.')
     else if (argv[i] === '--mode') o.mode = modeOf(argv[++i])
+    else if (argv[i] === '--style') o.style = String(argv[++i] || 'slides') === 'talk' ? 'talk' : 'slides'
     else if (argv[i] === '--roles') o.roles = String(argv[++i] || '').split(',').map(r => r.trim()).filter(Boolean)
     else rest.push(argv[i])
   }
   o.topic = rest.join(' ').trim()
   return o
+}
+
+// Simple map for the sidebar: each studio, its departments, and who is in each.
+// Studio = the room whose folder holds the pane's folder; department = office-workers.json, else "no dept".
+async function whoIsWhere(panes) {
+  const read = f => { try { return JSON.parse(fs.readFileSync(path.join(LINK_HOME, f), 'utf8')) } catch { return [] } }
+  const rooms = (read('office-rooms.json') || []).filter(r => r && r.name)
+  if (!rooms.length) return ''
+  const staff = (read('office-workers.json') || []).filter(w => w && w.name)
+  const rows = new Map(rooms.map(r => [r.id, new Map((r.departments || []).map(d => [d, []]))]))
+  for (const w of staff) {
+    const m = rows.get(w.roomId); if (!m) continue
+    const d = w.department || 'no dept'; if (!m.has(d)) m.set(d, []); m.get(d).push(w.name)
+  }
+  const roomFor = dir => rooms.filter(r => r.folder && (dir === r.folder || dir.startsWith(r.folder.replace(/\/$/, '') + '/')))
+    .sort((a, b) => b.folder.length - a.folder.length)[0]
+  for (const a of panes) {
+    if (staff.some(w => w.name === a.name)) continue
+    const dir = (await run('tmux', ['display', '-p', '-t', a.pane, '#{pane_current_path}'])).trim()
+    const r = roomFor(dir); if (!r) continue
+    const m = rows.get(r.id); if (!m.has('no dept')) m.set('no dept', []); m.get('no dept').push(a.name)
+  }
+  let txt = `${C.b}WHO IS WHERE${C.r}\n`
+  for (const r of rooms) {
+    const m = rows.get(r.id)
+    if (![...m.values()].some(v => v.length)) continue
+    txt += ` ${C.b}${r.name}${C.r}\n`
+    for (const [d, names] of m) if (names.length) txt += `  ${C.dim}${d.toLowerCase().padEnd(8)}${C.r} ${names.join(', ')}\n`
+  }
+  return txt + '\n'
 }
 
 async function main() {
@@ -467,7 +543,8 @@ async function main() {
     const known = new Map(all.map(a => [a.pane, a]))
     all = o.panes.map(p => known.get(p) || { pane: p, cli: 'other', name: `ai-${p.slice(1)}` })
   }
-  out.write(`${C.b}ROOM${C.r}  a meeting room for your AI panes\n\n`)
+  out.write(`${C.b}ROOM${C.r}  meetings for your AIs\n\n`)
+  out.write(await whoIsWhere(all))
   if (!all.length) { out.write('No AI panes in tmux. Open some, then run room again.\n'); await ask('Enter to close '); return }
   let mode = o.mode
   if (!mode) {
@@ -475,13 +552,15 @@ async function main() {
     keys.forEach((k, i) => out.write(` ${i + 1}. ${MODES[k].label}\n`))
     mode = keys[Number(await ask('Room type [1]: ')) - 1] || 'discuss'
   }
-  const topic = o.topic || await ask(mode === 'meeting' ? 'You open the meeting (say what to talk about): ' : mode === 'debate' ? 'Motion to debate: ' : mode === 'work' ? 'Task: ' : mode === 'review' ? 'Change to review (e.g. "uncommitted diff in ~/proj"): ' : 'Topic: ')
+  const topic = o.topic || await ask(mode === 'meeting' ? 'You open the meeting (say what to talk about): ' : mode === 'debate' ? 'Motion to debate: ' : mode === 'work' ? 'Task: ' : mode === 'review' ? 'Change to review (e.g. "uncommitted diff in ~/proj"): ' : mode === 'present' ? 'Presentation topic: ' : 'Topic: ')
   if (!topic) return
   let members = all
   if (!o.panes) {
+    all = await aiPanes()
+    if (!all.length) { out.write('No AI panes in tmux. Open some, then run room again.\n'); await ask('Enter to close '); return }
     all.forEach((a, i) => out.write(` ${i + 1}. ${mascotFor(a.cli).color}${mascotFor(a.cli).art[1]}${C.r} ${a.name} ${C.dim}${a.pane}${C.r}\n`))
     const pick = await ask('\nWho joins? numbers like "1 3" (Enter = all): ')
-    if (pick) members = pick.split(/[\s,]+/).map(n => all[Number(n) - 1]).filter(Boolean)
+    members = pick ? pick.split(/[\s,]+/).map(n => all[Number(n) - 1]).filter(Boolean) : all
     if (!o.topic && mode !== 'meeting') o.rounds = Number(await ask('Rounds [2]: ')) || 2
   }
   if (members.length < 1) { out.write('Nobody joined.\n'); return }
@@ -536,7 +615,7 @@ async function main() {
     if (s === 't' && canTalk(mode) && last?.status === 'talking') { typing = ''; last.typing = typing; draw(); return }
     if (s === 'q' || s === '\x03') { stop = true; if (!last || last.status !== 'talking') bye() }
   })
-  const st = await meet({ topic, members, rounds: o.rounds, mode, roles: o.roles || ROLES, outDir: o.out, onChange: s => { s.typing = typing; last = s; draw() }, stopped: () => stop, ending: () => end })
+  const st = await meet({ topic, members, rounds: o.rounds, mode, style: o.style, roles: o.roles || ROLES, outDir: o.out, onChange: s => { s.typing = typing; last = s; draw() }, stopped: () => stop, ending: () => end })
   typing = null
   st.typing = null
   last = st

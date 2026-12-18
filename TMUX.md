@@ -62,7 +62,9 @@ All in `link-bridge/` (macOS / Linux, need tmux):
 
 | Script | Opens |
 |---|---|
-| `./link-workspace.sh -a` | Session `ai-link`: session picker pinned left, Claude + Codex + agy on the right; picking a session swaps it into the main pane |
+| `../install.sh` | Installs `tmux-radar`, configures `~/.tmux.conf` + Terminal auto-start so every new tmux session starts with Radar |
+| `./tmux-radar.sh` | Main tmux session with full Radar sidebar (`--auto`, `--no-attach`, `--sidebar <session>`) |
+| `./link-workspace.sh -a` | Session `ai-link`: Radar sidebar pinned left, Claude + Codex + agy on the right; picking a session swaps it into the main pane |
 | `./tmux-open.sh -n 3 -m claude` | Full-screen workspace with N panes (`-m term`, `claude`, `codex`, `agy`, `mix`) and the picker |
 | `./link-grid.sh -d <trusted folder> -n 8 -m mix -a` | Up to 8 tiled Codex / agy workers named `codex-1`, `agy-2`, ... |
 | `./big-grid.sh` | 3 x 4 grid of Codex, Claude and agy plus one tall `claude-big` |

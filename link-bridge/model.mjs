@@ -79,6 +79,11 @@ export function modelFromCodexScreen(text) {
   const lines = String(text || '').split('\n').reverse()
   for (const l of lines) {
     const m = l.match(/^\s*([A-Za-z][\w.\-]*(?: (?:minimal|low|medium|high|xhigh))?)\s+·\s+(?:Context|\d+% context)/)
+    if (m && /\d|-/.test(m[1])) return m[1]
+  }
+  // Narrow panes wrap the footer ("GPT-6-Luna medium · <title>" / "once · Context ..."): take the model-looking line.
+  for (const l of lines) {
+    const m = l.match(/^\s*((?:gpt|GPT|codex|o\d)[\w.\-]*(?: (?:minimal|low|medium|high|xhigh))?)\s+·/)
     if (m) return m[1]
   }
   return ''

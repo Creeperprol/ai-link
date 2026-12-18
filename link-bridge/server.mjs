@@ -11,13 +11,14 @@ import { execFile, execFileSync } from 'node:child_process'
 import { ancestors, windowPid, winType } from './proc.mjs'
 import { detectModel } from './model.mjs'
 import { readHosts, addHost, removeHost } from './hosts.mjs'
+import { readCache, readRemoved, agyAccount } from './accounts.mjs'
+import { buildOfficeContext } from './office-context.mjs'
 
 const HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 const CLI = process.env.LINK_CLI || 'agent'
 const CWD = process.cwd()
 const ID = crypto.randomUUID()
 // <cli>-<id>: the folder is not part of the name (it is in the registry entry), so a user name or project path never becomes a session name.
-const NAME0 = process.env.LINK_NAME || `${CLI}-${ID.slice(0, 4)}`
 const STALE_MS = 60_000
 const BEAT_MS = 10_000
 // Push delivery: instead of waiting for the agent to poll link_inbox, type the message into the target's terminal.
@@ -26,7 +27,30 @@ const WAKE = process.env.LINK_WAKE !== '0'
 const WAKE_LOG = process.env.LINK_WAKE_LOG || ''
 const WAKE_GAP_MS = Number(process.env.LINK_WAKE_GAP_MS) || 1000 // text first, Enter a moment later: Codex treats fast Enter as part of a paste
 // Codex starts MCP servers from its shared app-server daemon: no terminal and no TMUX_PANE, so link-grid.sh passes LINK_PANE explicitly.
-const PANE = process.env.LINK_PANE ?? process.env.TMUX_PANE ?? ''
+const RAW_PANE = process.env.LINK_PANE ?? process.env.TMUX_PANE ?? ''
+// Never hijack a Radar/Room sidebar pane (e.g. when radar.mjs runs `agy usage --json` and agy boots MCP servers).
+const isSidebarPane = /^%\d+$/.test(RAW_PANE) && !process.env.LINK_HOME && (() => {
+  try {
+    const info = execFileSync('tmux', ['display-message', '-p', '-t', RAW_PANE, '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8', timeout: 2000 }).trim()
+    return /^(radar|room)\t|\b(radar|room)\.mjs\b/.test(info)
+  } catch {
+    return false
+  }
+})()
+const PANE = isSidebarPane ? '' : RAW_PANE
+// In tmux the name is <cli>-<pane number> (pane %70 -> codex-70): stable across respawn-pane and readable on the pane border.
+const NAME0 = process.env.LINK_NAME || (/^%\d+$/.test(PANE) ? `${CLI}-${PANE.slice(1)}` : `${CLI}-${ID.slice(0, 4)}`)
+// Show the session name on its tmux pane border (the CLIs overwrite the pane title, so a pane option is used instead).
+let shownName = ''
+const showName = name => {
+  // LINK_HOME set = a test with made-up pane ids: never touch the real tmux server then.
+  if (!/^%\d+$/.test(PANE) || name === shownName || process.env.LINK_HOME) return
+  shownName = name
+  const fmt = ' #{?@link_name,#{@link_name},#{pane_index}: #{pane_title}} '
+  execFile('tmux', ['set-option', '-p', '-t', PANE, '@link_name', name], () => {})
+  execFile('tmux', ['set-option', '-g', 'pane-border-format', fmt], () => {})
+  execFile('tmux', ['set-option', '-g', 'pane-border-status', 'top'], () => {})
+}
 let myTty = process.env.LINK_TTY ?? (() => {
   try {
     const t = execFileSync('ps', ['-o', 'tty=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim()
@@ -40,6 +64,19 @@ const dir = (...p) => path.join(HOME, ...p)
 for (const d of ['peers', 'inbox', 'tasks']) fs.mkdirSync(dir(d), { recursive: true })
 
 let myName = NAME0
+// A name the person gave the pane (tmux prefix + N sets @link_name) wins, also after the AI in it restarts.
+const TMUX_OK = /^%\d+$/.test(PANE) && !process.env.LINK_HOME // LINK_HOME set = a test with made-up panes
+const paneName = out => String(out || '').trim().replace(/\s+/g, '-').slice(0, 40)
+if (TMUX_OK && !process.env.LINK_NAME) {
+  try { myName = paneName(execFileSync('tmux', ['show-options', '-pqv', '-t', PANE, '@link_name'], { encoding: 'utf8', timeout: 2000 })) || myName } catch {}
+}
+const adoptPaneName = () => {
+  if (!TMUX_OK) return
+  execFile('tmux', ['show-options', '-pqv', '-t', PANE, '@link_name'], { timeout: 2000 }, (e, out) => {
+    const n = paneName(out)
+    if (!e && n && n !== myName && n !== shownName) { myName = n; shownName = n }
+  })
+}
 const received = new Map() // task id -> { hostId, hostName }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -69,7 +106,7 @@ const alive = pid => {
 // ---------- presence ----------
 // chain: this server's parent processes, so listen.mjs (a Claude Code hook) can find the session of its own window.
 let myChain = []
-const beat = () => writeJson(dir('peers', `${ID}.json`), { id: ID, name: myName, cli: CLI, cwd: CWD, pid: process.pid, chain: myChain, tty: myTty, pane: PANE, seen: Date.now() })
+const beat = () => adoptPaneName() || showName(myName) || writeJson(dir('peers', `${ID}.json`), { id: ID, name: myName, cli: CLI, cwd: CWD, pid: process.pid, chain: myChain, tty: myTty, pane: PANE, seen: Date.now() })
 
 const peers = ({ includeSelf = false } = {}) => {
   const out = []
@@ -290,6 +327,100 @@ const show = m => {
   return `MESSAGE from "${m.fromName}":\n${m.text}\n(To answer, call link_tell with to "${m.fromName}"; text you only write in your chat is never sent back.)`
 }
 
+// ---------- account usage ----------
+const LIMIT_LABEL = { '5h': '5-hour', five_hour: '5-hour', wk: 'weekly', week: 'weekly', seven_day: 'weekly', mo: 'monthly', month: 'monthly', dy: 'daily', day: 'daily', $: 'spend', spend_limit: 'spend' }
+const parseUsageTs = v => {
+  if (v === null || v === undefined || v === '') return NaN
+  if (typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+    const n = Number(v)
+    return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : NaN
+  }
+  return Date.parse(String(v))
+}
+const formatUsageReset = (v, now = Date.now()) => {
+  const t = parseUsageTs(v)
+  if (!Number.isFinite(t)) return ''
+  const ms = t - now
+  if (ms <= 0) return 'resets now'
+  const mins = Math.floor(ms / 60_000)
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  if (h < 24) return h > 0 ? `resets in ${h}h ${m}m` : `resets in ${m}m`
+  const d = new Date(t)
+  const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const timeStr = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return `resets ${dateStr} ${timeStr}`
+}
+const accountEmail = (cli, account, agyEmails) => {
+  const userHome = os.homedir()
+  if (cli === 'claude') {
+    const file = account === 'main' ? path.join(userHome, '.claude.json') : path.join(userHome, '.ai-accounts', 'claude', account, '.claude.json')
+    const email = readJson(file)?.oauthAccount?.emailAddress
+    return typeof email === 'string' && email.trim() ? email.trim() : ''
+  }
+  if (cli === 'agy') {
+    const email = agyEmails?.[account]
+    return typeof email === 'string' && email.trim() ? email.trim() : ''
+  }
+  return ''
+}
+const formatUsageReport = (now = Date.now()) => {
+  const cached = readCache(dir('usage-accounts.json'))
+  const removed = readRemoved(dir('removed-accounts.json'))
+  const accounts = (Array.isArray(cached) ? cached : []).filter(a => a && a.cli && a.account && !removed.has(`${a.cli}:${a.account}`))
+  if (!accounts.length) return 'No account usage cached yet (~/.ai-link/usage-accounts.json).'
+
+  const names = readJson(dir('account-names.json'), {}) || {}
+  const agyEmails = readJson(dir('agy-emails.json'), {}) || {}
+  const activeAgy = agyAccount(path.join(os.homedir(), '.ai-accounts'))
+  const order = { claude: 0, codex: 1, agy: 2 }
+  const clis = [...new Set(accounts.map(a => a.cli))].sort((a, z) => (order[a] ?? 9) - (order[z] ?? 9) || a.localeCompare(z))
+
+  const blocks = []
+  const bestPerCli = []
+
+  for (const cli of clis) {
+    const list = accounts.filter(a => a.cli === cli)
+    const lines = [`${cli.toUpperCase()}:`]
+    let best = null
+
+    for (const a of list) {
+      const key = `${a.cli}:${a.account}`
+      const nick = typeof names[key] === 'string' ? names[key].trim() : ''
+      const label = nick && nick !== a.account ? `${nick} (${a.account})` : a.account
+      const email = accountEmail(cli, a.account, agyEmails)
+      const tags = []
+      if (cli === 'agy' && a.account === activeAgy) tags.push('active')
+      if (a.inTmux) tags.push('in tmux')
+
+      const limits = Array.isArray(a.limits) ? a.limits : []
+      const parts = limits.map(l => {
+        const win = LIMIT_LABEL[l.name] || String(l.name || '')
+        const prefix = l.group ? `${l.group} ${win}` : win
+        if (l.off) return `${prefix} off`
+        const pct = Number(l.pct) || 0
+        const val = pct >= 100 ? 'FULL' : `${Math.round(pct)}%`
+        const reset = formatUsageReset(l.resetsAt, now)
+        return reset ? `${prefix} ${val} ${reset}` : `${prefix} ${val}`
+      })
+
+      const activeLimits = limits.filter(l => !l.off)
+      if (activeLimits.length > 0) {
+        const maxPct = Math.max(...activeLimits.map(l => Number(l.pct) || 0))
+        if (!best || maxPct < best.maxPct) best = { label: nick || a.account, maxPct: Math.round(maxPct) }
+      }
+
+      const meta = [email, ...tags].filter(Boolean).join(', ')
+      lines.push(`  ${label}${meta ? ` [${meta}]` : ''}: ${parts.length ? parts.join(', ') : 'no usage data yet'}`)
+    }
+    blocks.push(lines.join('\n'))
+    if (best) bestPerCli.push(`${cli} -> ${best.label} (max ${best.maxPct}%)`)
+  }
+
+  if (bestPerCli.length) blocks.push(`Most room: ${bestPerCli.join(', ')}`)
+  return blocks.join('\n\n')
+}
+
 // ---------- tools ----------
 const INCLUDE_NON_TMUX_PROP = { type: 'boolean', description: 'Default false: only AI sessions in tmux are used. Set true ONLY when the user explicitly asks to include non-tmux sessions.' }
 const TOOLS = [
@@ -302,6 +433,9 @@ const TOOLS = [
   { name: 'link_report', description: 'Worker only. Send the result of an assigned task back to the host.', inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, result: { type: 'string' } }, required: ['task_id', 'result'] } },
   { name: 'link_board', description: 'Host only. Show the task board; clear: true drops finished tasks.', inputSchema: { type: 'object', properties: { clear: { type: 'boolean' } } } },
   { name: 'link_rename', description: 'Host only. Rename a tmux worker session as listed by link_peers.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, name: { type: 'string' }, include_non_tmux: INCLUDE_NON_TMUX_PROP }, required: ['worker', 'name'] } },
+  { name: 'link_usage', description: 'Show cached rate-limit usage and reset times for every Claude, Codex and agy account, plus which account per CLI has the most room.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'link_office', description: 'Show where you are in the AI Link office: who you are, your studio, team, boss project board, and studio folder files.', inputSchema: { type: 'object', properties: { studio: { type: 'string', description: 'Optional studio name or id.' } } } },
+  { name: 'link_hire', description: 'Boss only. Request a teammate for your studio, within the floor hire limit set by the user.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, cli: { type: 'string', enum: ['claude', 'codex', 'agy'] }, department: { type: 'string' }, job: { type: 'string' } }, required: ['cli', 'job'] } },
 ]
 
 const ok = text => ({ content: [{ type: 'text', text }] })
@@ -332,7 +466,7 @@ const call = async (name, a) => {
         detectModel({ cli: CLI, pid: myChain[0], pane: PANE }),
         ...list.map(p => (p.remote ? '' : detectModel({ cli: p.cli, pid: p.chain?.[0], pane: p.pane }))),
       ])
-      return ok(`You are "${myName}" [${CLI}${mine ? `, ${mine}` : ''}]${amHost() ? ' (host)' : ''}.${others.length ? ` ${amHost() ? 'Other hosts' : others.length > 1 ? 'Hosts' : 'Host'}: ${others.join(', ')}.` : ''}\n${listWith(list, models)}${extra}${hiddenNote}`)
+      return ok(`You are "${myName}" [${CLI}${mine ? `, ${mine}` : ''}]${amHost() ? ' (host)' : ''}.${others.length ? ` ${amHost() ? 'Other hosts' : others.length > 1 ? 'Hosts' : 'Host'}: ${others.join(', ')}.` : ''}\n${listWith(list, models)}${extra}${hiddenNote}\nUsage: call link_usage for every account's limits.\nOffice: call link_office to see your studio, team and tasks.`)
     }
     case 'link_tell': {
       const includeNonTmux = Boolean(a.include_non_tmux)
@@ -426,6 +560,40 @@ const call = async (name, a) => {
       if (m.length !== 1) return fail(m.length ? `"${a.worker}" is ambiguous.` : `No session matches "${a.worker}".`)
       send(m[0].id, 'rename', { name: String(a.name) })
       return ok(`Asked ${m[0].name} to rename itself to "${String(a.name).slice(0, 60)}".`)
+    }
+    case 'link_usage':
+      return ok(formatUsageReport())
+    case 'link_office':
+      return ok(buildOfficeContext({ home: HOME, env: process.env, pane: PANE, peerName: myName, studio: a?.studio }))
+    case 'link_hire': {
+      if (!['claude', 'codex', 'agy'].includes(a.cli)) return fail('Choose cli: claude, codex, or agy.')
+      const job = String(a.job || '').replace(/\0/g, '').trim().slice(0, 4000)
+      if (!job) return fail('A non-empty job description is required.')
+      const workerId = String(process.env.AI_LINK_WORKER_ID || '')
+      const workers = readJson(path.join(HOME, 'office-workers.json'), [])
+      const rooms = readJson(path.join(HOME, 'office-rooms.json'), [])
+      const staff = Array.isArray(workers) ? workers : []
+      const offices = Array.isArray(rooms) ? rooms : []
+      const me = staff.find(w => String(w?.name || '').toLowerCase() === myName.toLowerCase() || (workerId && String(w?.id || '') === workerId))
+      const isBoss = me?.isBoss === true || workerId.startsWith('boss:')
+      if (!isBoss) return fail('Only a studio boss can hire teammates.')
+      const boss = me || (workerId.startsWith('boss:') ? staff.find(w => w?.isBoss === true) : null)
+      const roomId = String(boss?.roomId || '')
+      const room = offices.find(r => String(r?.id || '') === roomId)
+      if (!roomId || !room) return fail('Could not find the boss studio.')
+      const limit = Math.max(0, Math.min(8, Number(room.hireLimit) || 0))
+      const used = staff.filter(w => w?.hiredByBoss === true && String(w.roomId || '') === roomId).length
+      if (used >= limit) return fail(`Hire limit reached (${used}/${limit}) — ask the user`)
+      const clean = value => String(value || '').replace(/[\0\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim()
+      const name = clean(a.name).slice(0, 40) || `${a.cli}-worker`
+      const department = clean(a.department).slice(0, 32) || 'ENG'
+      const bossId = String(boss?.id || workerId || myName)
+      const inbox = path.join(HOME, 'studio-inbox')
+      fs.mkdirSync(inbox, { recursive: true })
+      let at = Date.now(); let file = path.join(inbox, `${at}.json`)
+      while (fs.existsSync(file)) file = path.join(inbox, `${++at}.json`)
+      writeJson(file, { action: 'hire', roomId, bossId, name, cli: a.cli, department, job })
+      return ok(`Hire requested: ${name} (${used + 1}/${limit})`)
     }
     default:
       return fail(`Unknown tool ${name}`)

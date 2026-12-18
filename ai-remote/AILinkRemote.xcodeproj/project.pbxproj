@@ -13,6 +13,20 @@
 		AA0000040000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* ContentView.swift */; };
 		AA0000050000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* Assets.xcassets */; };
 		AA0000060000000000000001 /* ANSIText.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* ANSIText.swift */; };
+		AA0000070000000000000001 /* PixelTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* PixelTheme.swift */; };
+		AA0000080000000000000001 /* PixelSprites.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000001 /* PixelSprites.swift */; };
+		AA0000F90000000000000001 /* Iso.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F90000000000000001 /* Iso.swift */; };
+		AA0000090000000000000001 /* BuildingHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000001 /* BuildingHomeView.swift */; };
+		AA0000100000000000000001 /* StudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000001 /* StudioView.swift */; };
+		AA0000110000000000000001 /* MeetingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000001 /* MeetingView.swift */; };
+		AA0000120000000000000001 /* LobbyTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000001 /* LobbyTasksView.swift */; };
+		AA0000130000000000000001 /* HRUsageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000140000000000000001 /* HRUsageView.swift */; };
+		AA0000140000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000001 /* SettingsView.swift */; };
+		AA0000150000000000000001 /* BossView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000001 /* BossView.swift */; };
+		AA0000160000000000000001 /* SendFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000001 /* SendFileView.swift */; };
+		AA0000170000000000000001 /* PhoneStudioFloor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000180000000000000001 /* PhoneStudioFloor.swift */; };
+		AA0000180000000000000001 /* PhoneStudioSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000190000000000000001 /* PhoneStudioSettingsSheet.swift */; };
+		AA0000190000000000000001 /* TeamSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000200000000000000001 /* TeamSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,6 +38,20 @@
 		BB0000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* ANSIText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ANSIText.swift; sourceTree = "<group>"; };
+		BB0000080000000000000001 /* PixelTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelTheme.swift; sourceTree = "<group>"; };
+		BB0000090000000000000001 /* PixelSprites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelSprites.swift; sourceTree = "<group>"; };
+		BB0000F90000000000000001 /* Iso.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Iso.swift; sourceTree = "<group>"; };
+		BB0000100000000000000001 /* BuildingHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildingHomeView.swift; sourceTree = "<group>"; };
+		BB0000110000000000000001 /* StudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioView.swift; sourceTree = "<group>"; };
+		BB0000120000000000000001 /* MeetingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingView.swift; sourceTree = "<group>"; };
+		BB0000130000000000000001 /* LobbyTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LobbyTasksView.swift; sourceTree = "<group>"; };
+		BB0000140000000000000001 /* HRUsageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRUsageView.swift; sourceTree = "<group>"; };
+		BB0000150000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		BB0000160000000000000001 /* BossView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BossView.swift; sourceTree = "<group>"; };
+		BB0000170000000000000001 /* SendFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendFileView.swift; sourceTree = "<group>"; };
+		BB0000180000000000000001 /* PhoneStudioFloor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneStudioFloor.swift; sourceTree = "<group>"; };
+		BB0000190000000000000001 /* PhoneStudioSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneStudioSettingsSheet.swift; sourceTree = "<group>"; };
+		BB0000200000000000000001 /* TeamSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -52,6 +80,20 @@
 				BB0000020000000000000001 /* Models.swift */,
 				BB0000030000000000000001 /* AILinkClient.swift */,
 				BB0000040000000000000001 /* ContentView.swift */,
+				BB0000080000000000000001 /* PixelTheme.swift */,
+				BB0000090000000000000001 /* PixelSprites.swift */,
+				BB0000F90000000000000001 /* Iso.swift */,
+				BB0000100000000000000001 /* BuildingHomeView.swift */,
+				BB0000110000000000000001 /* StudioView.swift */,
+				BB0000180000000000000001 /* PhoneStudioFloor.swift */,
+				BB0000190000000000000001 /* PhoneStudioSettingsSheet.swift */,
+				BB0000120000000000000001 /* MeetingView.swift */,
+				BB0000130000000000000001 /* LobbyTasksView.swift */,
+				BB0000140000000000000001 /* HRUsageView.swift */,
+				BB0000150000000000000001 /* SettingsView.swift */,
+				BB0000200000000000000001 /* TeamSheet.swift */,
+				BB0000160000000000000001 /* BossView.swift */,
+				BB0000170000000000000001 /* SendFileView.swift */,
 				BB0000070000000000000001 /* ANSIText.swift */,
 				BB0000050000000000000001 /* Assets.xcassets */,
 				BB0000060000000000000001 /* Config.xcconfig */,
@@ -125,6 +167,20 @@
 				AA0000030000000000000001 /* AILinkClient.swift in Sources */,
 				AA0000040000000000000001 /* ContentView.swift in Sources */,
 				AA0000060000000000000001 /* ANSIText.swift in Sources */,
+				AA0000070000000000000001 /* PixelTheme.swift in Sources */,
+				AA0000080000000000000001 /* PixelSprites.swift in Sources */,
+				AA0000F90000000000000001 /* Iso.swift in Sources */,
+				AA0000090000000000000001 /* BuildingHomeView.swift in Sources */,
+				AA0000100000000000000001 /* StudioView.swift in Sources */,
+				AA0000110000000000000001 /* MeetingView.swift in Sources */,
+				AA0000120000000000000001 /* LobbyTasksView.swift in Sources */,
+				AA0000130000000000000001 /* HRUsageView.swift in Sources */,
+				AA0000140000000000000001 /* SettingsView.swift in Sources */,
+				AA0000150000000000000001 /* BossView.swift in Sources */,
+				AA0000160000000000000001 /* SendFileView.swift in Sources */,
+				AA0000170000000000000001 /* PhoneStudioFloor.swift in Sources */,
+				AA0000180000000000000001 /* PhoneStudioSettingsSheet.swift in Sources */,
+				AA0000190000000000000001 /* TeamSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

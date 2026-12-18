@@ -108,7 +108,7 @@ Two roles. Decide which one you are: the session the skill (or `/host`) made the
 
 **Model list for this machine (researched 2026-11-27): [`models.md`](models.md) in this skill folder.** It lists every model the user's Claude, Codex and agy CLIs can launch, with exact launch flags, effort values and Artificial Analysis price, speed and scores. Pick the model inside a tier from it. The user's tier rule above wins where they disagree. Key facts:
 - Fable 5.2 is NOT available on this account. Claude workers: `claude --model haiku|sonnet|opus --effort low|medium|high|xhigh|max`.
-- Codex has no model cheaper than `gpt-6-luna`; lower the effort to save: `codex -m gpt-6-luna -c model_reasoning_effort="medium"`. GPT-6-Luna scores 0-13% on Terminal-Bench 4.1, so give it reading and audits, never command-heavy work.
+- Codex has no model cheaper than `gpt-6-luna`; lower the effort to save: `codex -m gpt-6-luna -c model_reasoning_effort="medium"`. GPT-6-Luna scores 0-13% on Terminal-Bench 4.1, so give it reading and audits, never command-heavy work. **User rule (2026-12-18): GPT-6-Luna is weaker than Gemini 4 Hydrogen — give Codex only small (S) tasks (one small file, a quick check); all M/L feature work goes to agy (Hydrogen High, or agy `claude-sonnet-5-5-*`).**
 - agy light chores: `agy --model gemini-4-hydrogen-low`. `gemini-3.8-flash-*` and Gemini 4 Argon are listed as ending 2026-11-30; after that, use Hydrogen Low wherever this skill says `gemini-3.8-flash-low`.
 - To change a tmux worker's model, use `tmux respawn-pane -k -t <pane> "<new command>"`. Do not press Ctrl-C: a pane that runs the CLI directly closes when the CLI exits. Start Codex panes about 12 s apart, because starting them together fails with "workspace routing discovery timed out".
 

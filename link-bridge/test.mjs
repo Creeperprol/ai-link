@@ -4,9 +4,105 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { bossSummary, queueBossGoal, studiosSummary, queueStudioAdd, queueStudioAction, handleFileCmd, safeFileName } from './cloud-agent.mjs'
+import { Hub } from '../ai-remote/cloud/worker.mjs'
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'link-'))
 const SERVER = new URL('./server.mjs', import.meta.url).pathname
+
+test('Boss summaries stay compact and phone goals are written to the inbox', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-boss-'))
+  const file = path.join(home, 'boss-projects.json')
+  fs.writeFileSync(file, JSON.stringify(Array.from({ length: 7 }, (_, i) => ({
+    id: String(i), goal: `goal ${i}`, status: 'working', brief: 'brief', report: '',
+    tasks: [{ title: 'Ship it', status: 'doing', assigneeId: 'worker-1' }],
+    log: Array.from({ length: 10 }, (_, n) => `line ${n}`),
+  }))))
+  const summary = bossSummary(file)
+  assert.equal(summary.length, 5)
+  assert.deepEqual(summary[0].tasks, [{ title: 'Ship it', status: 'doing', assignee: 'worker-1' }])
+  assert.deepEqual(summary[0].log, ['line 2', 'line 3', 'line 4', 'line 5', 'line 6', 'line 7', 'line 8', 'line 9'])
+  assert.deepEqual(queueBossGoal({ goal: '  Launch mobile  ', roomId: 'design' }, { home, now: 42 }), { ok: true })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'boss-inbox', '42.json'))), { goal: 'Launch mobile', roomId: 'design' })
+})
+
+test('cloud Boss endpoint queues a goal and status passes Boss projects through', async () => {
+  const hub = new Hub()
+  const call = async (url, method = 'GET', body = {}) => hub.fetch(new Request(`https://relay.test${url}`, { method, headers: { 'content-type': 'application/json' }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) }))
+  const bad = await call('/api/boss', 'POST', { action: 'nope', goal: 'x' })
+  assert.equal(bad.status, 400)
+  const queued = await call('/api/boss', 'POST', { action: 'goal', goal: 'Build the release', roomId: 'eng' })
+  assert.equal(queued.status, 200)
+  const sync = await call('/agent/sync', 'POST', { machine: 'mac', mid: 'm', peers: [], tasks: [], boss: [{ id: 'p1' }] })
+  const command = (await sync.json()).cmds[0]
+  assert.deepEqual({ ...command, at: undefined }, { cid: 1, at: undefined, kind: 'boss', type: 'boss', action: 'goal', goal: 'Build the release', roomId: 'eng' })
+  const status = await call('/api/status')
+  assert.deepEqual((await status.json()).boss, [{ id: 'p1' }])
+})
+
+test('studio summaries join workers by room and add commands write to the inbox', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-studios-'))
+  fs.writeFileSync(path.join(home, 'office-rooms.json'), JSON.stringify([
+    { id: 'r1', name: 'Design', folder: '/tmp/design', colorIndex: 2 },
+    { id: 'r2', name: 'Build', folder: '/tmp/build' },
+  ]))
+  fs.writeFileSync(path.join(home, 'office-workers.json'), JSON.stringify([
+    { name: 'Nova', cli: 'agy', department: 'ENG', state: 'working', roomId: 'r1', isBoss: false },
+    { name: 'Chief', cli: 'claude', department: 'BOSS', state: 'idle', roomId: 'r1', isBoss: true },
+    { name: 'Byte', cli: 'codex', department: 'ENG', state: 'idle', roomId: 'other' },
+  ]))
+  const studios = studiosSummary(home)
+  assert.equal(studios.length, 2)
+  assert.deepEqual(studios[0].workers.map(w => w.name), ['Nova', 'Chief'])
+  assert.equal(studios[0].workers[1].isBoss, true)
+  assert.equal(studios[1].workers.length, 0)
+  assert.deepEqual(queueStudioAdd({ name: '  UX   Lab ', folder: '/tmp/ux' }, { home, now: 7 }), { ok: true })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'studio-inbox', '7.json'))), { action: 'add', name: 'UX Lab', folder: '/tmp/ux' })
+})
+
+test('studio actions queue settings commands and summaries include every room and department', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-studio-actions-'))
+  fs.writeFileSync(path.join(home, 'office-rooms.json'), JSON.stringify([
+    { id: 'r1', name: 'Design', departments: ['UX', 'ART'] },
+    { id: 'r2', name: 'Build' },
+    { id: 'r3', name: 'Ops', departments: ['SRE'] },
+    { id: 'r4', name: 'Research' },
+  ]))
+  fs.writeFileSync(path.join(home, 'office-workers.json'), JSON.stringify([]))
+  const rooms = studiosSummary(home)
+  assert.equal(rooms.length, 4)
+  assert.deepEqual(rooms.map(room => room.departments), [['UX', 'ART'], ['ENG'], ['SRE'], ['ENG']])
+  const actions = [
+    { action: 'rename', id: 'r1', name: 'Product Design' },
+    { action: 'folder', id: 'r1', folder: '/work/design' },
+    { action: 'delete', id: 'r4' },
+    { action: 'deptAdd', id: 'r1', dept: ' ux ' },
+    { action: 'deptRemove', id: 'r1', dept: 'ART' },
+    { action: 'deptMove', id: 'r1', dept: 'UX', delta: -1 },
+  ]
+  actions.forEach((action, i) => {
+    assert.deepEqual(queueStudioAction(action, { home, now: 20 + i }), { ok: true })
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'studio-inbox', `${20 + i}.json`))), {
+      ...action,
+      ...(action.dept ? { dept: action.dept.trim().toUpperCase() } : {}),
+    })
+  })
+})
+
+test('cloud Studio endpoint queues add and status passes studios through', async () => {
+  const hub = new Hub()
+  const call = async (url, method = 'GET', body = {}) => hub.fetch(new Request(`https://relay.test${url}`, { method, headers: { 'content-type': 'application/json' }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) }))
+  assert.equal((await call('/api/studio', 'POST', { action: 'remove', name: 'x' })).status, 400)
+  const added = await call('/api/studio', 'POST', { action: 'add', name: 'Design' })
+  assert.equal(added.status, 200)
+  const sync = await call('/agent/sync', 'POST', { machine: 'mac', mid: 'm', peers: [], tasks: [], studios: [{ id: 'r1' }] })
+  const data = await sync.json()
+  assert.equal(data.cmds[0].kind, 'studio')
+  assert.equal(data.cmds[0].action, 'add')
+  assert.equal(data.cmds[0].name, 'Design')
+  const status = await call('/api/status')
+  assert.deepEqual((await status.json()).studios, [{ id: 'r1' }])
+})
 
 // A tiny MCP client over stdio.
 let paneSeq = 100
@@ -52,7 +148,7 @@ test('sessions of different CLIs find each other, hand out work and report back'
   for (const s of [host, codex, qwen]) {
     const r = await s.init()
     assert.equal(r.result.serverInfo.name, 'link-bridge')
-    assert.equal((await s.list()).result.tools.length, 9)
+    assert.equal((await s.list()).result.tools.length, 12)
   }
   await new Promise(r => setTimeout(r, 300))
 
@@ -186,7 +282,7 @@ test('codex-agent.sh checks its arguments and offers no dangerous sandbox', asyn
   assert.equal(run('-d', '/no/such/folder', 'x').status, 2)
 })
 
-test('default session names are <cli>-<id>, with no folder or user name in them', async t => {
+test('default session names are <cli>-<tmux pane number>, with no folder or user name in them', async t => {
   const mk = (cli, cwd) => spawn('node', [SERVER], { cwd, env: { ...process.env, LINK_HOME: HOME, LINK_CLI: cli, LINK_NAME: '', LINK_PANE: `%${++paneSeq}` }, stdio: ['pipe', 'pipe', 'inherit'] })
   const watcher = start('claude', 'watcher')
   let a, b
@@ -196,8 +292,8 @@ test('default session names are <cli>-<id>, with no folder or user name in them'
   b = mk('codex', os.tmpdir())
   await new Promise(r => setTimeout(r, 600))
   const seen = (await watcher.tool('link_peers')).text
-  assert.match(seen, /claude-[0-9a-f]{4}\s+\[claude\]/)
-  assert.match(seen, /codex-[0-9a-f]{4}\s+\[codex\]/)
+  assert.match(seen, /claude-\d+\s+\[claude\]/)
+  assert.match(seen, /codex-\d+\s+\[codex\]/)
   assert.doesNotMatch(seen, new RegExp(`-${path.basename(os.homedir())}-|-home-|-${path.basename(os.tmpdir())}-`))
   a.kill()
   b.kill()
@@ -859,7 +955,7 @@ test('room.mjs: turn order, prompts, transcript parsing, room drawing and latest
 
 test('room.mjs: room types (human discussion, AI debate, AI work) and the human voice', async () => {
   const { MODES, modeOf, sideOf, turnPrompt, planPrompt, humanSay, parseTranscript, drawRoom, HUMAN } = await import('./room.mjs')
-  assert.deepEqual(Object.keys(MODES), ['meeting', 'discuss', 'debate', 'work', 'review'])
+  assert.deepEqual(Object.keys(MODES), ['meeting', 'discuss', 'debate', 'work', 'review', 'present'])
   assert.equal(modeOf('nope'), 'discuss')
   const ms = [{ name: 'a', cli: 'claude', pane: '%1' }, { name: 'b', cli: 'codex', pane: '%2' }, { name: 'c', cli: 'agy', pane: '%3' }]
   assert.deepEqual(ms.map(m => sideOf(ms, m.name)), ['FOR', 'AGAINST', 'FOR'])
@@ -1150,4 +1246,952 @@ test('notify.mjs: room notifications (answered you, paused, result ready) with m
   assert.equal(d.message, 'Claude won.')
   assert.equal(d.subtitle, 'Room · Meeting · meeting-x.md')
   assert.notEqual(d.group, r.group)
+})
+
+test('tmux-radar.sh validates args, resolves symlinks, and adds Radar without duplicates in isolated tmux', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const radarSh = new URL('./tmux-radar.sh', import.meta.url).pathname
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tmux-radar-test-'))
+  const linkPath = path.join(tmp, 'tmux-radar')
+  fs.symlinkSync(radarSh, linkPath)
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+  const dry = spawnSync('bash', [linkPath, '--dry-run', '-d', os.tmpdir()], { encoding: 'utf8' })
+  assert.equal(dry.status, 0)
+  assert.match(dry.stdout, /tmux-radar session=main width=32/)
+  assert.match(dry.stdout.trim(), /radar\.mjs$/)
+  assert.equal(spawnSync('bash', [radarSh, '-n', '-w', '10'], { encoding: 'utf8' }).status, 2)
+  assert.equal(spawnSync('bash', [radarSh, '-n', '-s', 'bad name'], { encoding: 'utf8' }).status, 2)
+  assert.equal(spawnSync('bash', [radarSh, '-n', '-d', '/no/such/folder'], { encoding: 'utf8' }).status, 2)
+
+  const sock = `ai-link-test-${process.pid}-${Math.floor(Math.random() * 10000)}`
+  t.after(() => spawnSync('tmux', ['-L', sock, 'kill-server'], { stdio: 'ignore' }))
+
+  const startMain = spawnSync('bash', [radarSh, '-L', sock, '--no-attach', '-d', os.tmpdir()], { encoding: 'utf8' })
+  assert.equal(startMain.status, 0, startMain.stderr)
+
+  const mainPanes = spawnSync('tmux', ['-L', sock, 'list-panes', '-s', '-t', '=main:', '-F', '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8' }).stdout
+  const mainRadars = mainPanes.trim().split('\n').filter(l => l.includes('radar'))
+  assert.equal(mainRadars.length, 1)
+  assert.ok(!mainRadars[0].includes('RADAR_PASSIVE=1'))
+
+  // Calling --sidebar again on main must not create a duplicate Radar pane.
+  assert.equal(spawnSync('bash', [radarSh, '-L', sock, '--sidebar', 'main'], { encoding: 'utf8' }).status, 0)
+  const mainPanesAfter = spawnSync('tmux', ['-L', sock, 'list-panes', '-s', '-t', '=main:', '-F', '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8' }).stdout
+  assert.equal(mainPanesAfter.trim().split('\n').filter(l => l.includes('radar')).length, 1)
+
+  // Creating a second session triggers the session-created hook -> view-only Radar (RADAR_PASSIVE=1).
+  assert.equal(spawnSync('tmux', ['-L', sock, 'new-session', '-d', '-s', 'extra'], { encoding: 'utf8' }).status, 0)
+  let extraRadars = []
+  for (let i = 0; i < 30; i++) {
+    const out = spawnSync('tmux', ['-L', sock, 'list-panes', '-s', '-t', '=extra:', '-F', '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8' }).stdout
+    extraRadars = out.trim().split('\n').filter(l => l.includes('radar'))
+    if (extraRadars.length > 0) break
+    await new Promise(r => setTimeout(r, 100))
+  }
+  assert.equal(extraRadars.length, 1)
+  assert.ok(extraRadars[0].includes('RADAR_PASSIVE=1'))
+
+  // A session with AI_LINK_NO_RADAR=1 / @no_radar=1 must not get a Radar pane.
+  assert.equal(spawnSync('tmux', ['-L', sock, 'new-session', '-d', '-s', 'plain', '-e', 'AI_LINK_NO_RADAR=1'], { encoding: 'utf8' }).status, 0)
+  assert.equal(spawnSync('bash', [radarSh, '-L', sock, '--sidebar', 'plain'], { encoding: 'utf8' }).status, 0)
+  const plainPanes = spawnSync('tmux', ['-L', sock, 'list-panes', '-s', '-t', '=plain:', '-F', '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8' }).stdout
+  assert.equal(plainPanes.trim().split('\n').filter(l => l.includes('radar')).length, 0)
+})
+
+test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uninstalls cleanly', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const installSh = new URL('../install.sh', import.meta.url).pathname
+  const radarSh = fs.realpathSync(new URL('./tmux-radar.sh', import.meta.url).pathname)
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-link-install-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+
+  fs.writeFileSync(path.join(home, '.zshrc'), '# user zshrc\nexport FOO=bar\n')
+  fs.writeFileSync(path.join(home, '.tmux.conf'), '# user tmux\nset -g status-position top\n')
+  const env = { ...process.env, HOME: home, SHELL: '/bin/zsh' }
+
+  const dry = spawnSync('bash', [installSh, '--dry-run'], { env, encoding: 'utf8' })
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.ok(!fs.existsSync(path.join(home, '.local', 'bin', 'tmux-radar')))
+
+  const run1 = spawnSync('bash', [installSh, '--no-start', '--skip-mcp'], { env, encoding: 'utf8' })
+  assert.equal(run1.status, 0, run1.stderr)
+  assert.equal(fs.readlinkSync(path.join(home, '.local', 'bin', 'tmux-radar')), radarSh)
+
+  const zsh1 = fs.readFileSync(path.join(home, '.zshrc'), 'utf8')
+  const tmux1 = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
+  assert.ok(zsh1.includes('# user zshrc') && zsh1.includes('tmux-radar --auto'))
+  assert.ok(tmux1.includes('# user tmux') && tmux1.includes('tmux-radar.sh'))
+
+  // Idempotent on second run.
+  const run2 = spawnSync('bash', [installSh, '--no-start', '--skip-mcp'], { env, encoding: 'utf8' })
+  assert.equal(run2.status, 0, run2.stderr)
+  assert.equal(fs.readFileSync(path.join(home, '.zshrc'), 'utf8').match(/# >>> ai-link radar >>>/g)?.length, 1)
+  assert.equal(fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8').match(/# >>> ai-link radar >>>/g)?.length, 1)
+
+  // Uninstall removes managed blocks and symlink while preserving user lines.
+  const un = spawnSync('bash', [installSh, '--uninstall'], { env, encoding: 'utf8' })
+  assert.equal(un.status, 0, un.stderr)
+  assert.ok(!fs.existsSync(path.join(home, '.local', 'bin', 'tmux-radar')))
+  const zshAfter = fs.readFileSync(path.join(home, '.zshrc'), 'utf8')
+  const tmuxAfter = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
+  assert.ok(zshAfter.includes('# user zshrc') && !zshAfter.includes('# >>> ai-link radar >>>'))
+  assert.ok(tmuxAfter.includes('# user tmux') && !tmuxAfter.includes('# >>> ai-link radar >>>'))
+})
+
+test('picker renderUsage shows claude accounts and agy groups', async () => {
+  const { renderUsage } = await import('./picker.mjs')
+  const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '')
+  const lines = renderUsage([
+    { cli: 'claude', account: 'main', inTmux: true, limits: [{ name: '5h', pct: 48 }, { name: 'wk', pct: 100 }] },
+    { cli: 'claude', account: '2', inTmux: false, limits: [] },
+    { cli: 'agy', account: '2', inTmux: false, limits: [{ name: '5h', pct: 10, group: 'gem' }, { name: 'wk', pct: 0, off: true, group: 'c+g' }] },
+  ], 40).map(strip)
+  const text = lines.join('\n')
+  assert.match(lines[0], /● claude\s+5h .*48%/)
+  assert.match(text, /full/)
+  assert.match(text, /claude·2\s+no usage yet/)
+  assert.match(text, /agy·2/)
+  assert.match(text, /gem\s+5h/)
+  assert.match(text, /c\+g\s+wk off/)
+})
+
+test('account-picker: accounts.mjs helpers, account-picker.mjs, radar picker view, and ai-account CLI', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { isValidAccountName, parseAgyKeychain, nextAccountName, accountCliArg, accountLaunchCommand, listAllAccounts } = await import('./accounts.mjs')
+  assert.ok(isValidAccountName('2') && isValidAccountName('work_1') && !isValidAccountName('bad name') && !isValidAccountName(''))
+  const dump = [
+    'keychain: "/Users/x/Library/Keychains/login.keychain-db"',
+    '    "acct"<blob>="Siri Global"',
+    '    "svce"<blob>="com.apple.siri"',
+    'keychain: "/Users/x/Library/Keychains/login.keychain-db"',
+    '    "acct"<blob>="2"',
+    '    "svce"<blob>="ai-account.agy"',
+    'keychain: "/Users/x/Library/Keychains/login.keychain-db"',
+    '    "acct"<blob>="work"',
+    '    "svce"<blob>="ai-account.agy"',
+  ].join('\n')
+  assert.deepEqual(parseAgyKeychain(dump), ['2', 'work'])
+  assert.equal(nextAccountName(['main']), '2')
+  assert.equal(nextAccountName(['main', '2', '3']), '4')
+  assert.equal(accountCliArg('main'), '')
+  assert.equal(accountCliArg('2'), '2')
+  assert.equal(accountCliArg('work'), '@work')
+  assert.match(accountLaunchCommand('claude', '2'), /^zsh -ic 'unset CLAUDECODE .*LINK_CLI=claude claude 2'$/)
+  assert.match(accountLaunchCommand('codex', 'work'), /LINK_CLI=codex codex @work .*LINK_PANE/)
+  assert.equal(accountLaunchCommand('agy', 'main'), "zsh -ic 'LINK_CLI=agy agy'")
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-acct-home-'))
+  fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true })
+  fs.writeFileSync(path.join(tmpHome, '.claude', '.claude.json'), JSON.stringify({ mcpServers: { link: { command: 'node' } } }))
+  fs.mkdirSync(path.join(tmpHome, '.codex'), { recursive: true })
+  fs.writeFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'model = "gpt-5"\n')
+  const root = path.join(tmpHome, '.ai-accounts')
+  const aiAccountBin = path.join(os.homedir(), '.local', 'bin', 'ai-account')
+  assert.equal(spawnSync('zsh', [aiAccountBin, 'new', 'codex', '--no-launch'], { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' }).status, 0)
+  assert.equal(spawnSync('zsh', [aiAccountBin, 'new', 'codex', 'work', '--no-launch'], { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' }).status, 0)
+  const ls = spawnSync('zsh', [aiAccountBin, 'list'], { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' })
+  assert.equal(ls.status, 0)
+  assert.match(ls.stdout, /codex:\s+main 2 work/)
+  assert.deepEqual(listAllAccounts({ root, home: tmpHome, agySaved: ['2'] }).codex, ['main', '2', 'work'])
+  assert.equal(spawnSync('zsh', [aiAccountBin, 'remove', 'codex', 'work'], { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' }).status, 0)
+
+  const { buildPickerItems, renderAccountPicker } = await import('./account-picker.mjs')
+  const items = buildPickerItems({ byCli: { claude: ['main'], codex: ['main', '2'], agy: ['main', '2'] }, activeAgy: '2' })
+  assert.ok(items.some(i => i.kind === 'new' && i.cli === 'codex' && i.suggested === '3'))
+  const { strWidth } = await import('./width.mjs')
+  const pOut = renderAccountPicker({ mode: 'pick', items, index: 0 }, 50, 18)
+  assert.ok(pOut.text.includes('ACCOUNT PICKER') && pOut.text.includes('+ New codex account'))
+  assert.ok(pOut.text.split('\n').every(l => strWidth(l) <= 50))
+  const pNew = renderAccountPicker({ mode: 'new', cli: 'agy', nameBuf: '3', err: '' }, 50, 14)
+  assert.ok(pNew.text.includes('New agy account') && pNew.text.includes('Name:'))
+
+  const { render } = await import('./radar.mjs')
+  const rNormal = render({ crew: [], tasks: [], usage: [], relay: {}, lan: { machines: [] } }, 32, 200)
+  assert.ok(rNormal.buttons.some(b => b.action === 'open-account-picker'))
+  const rPick = render({ crew: [], tasks: [], usage: [], relay: {}, lan: { machines: [] }, acctPicker: { mode: 'pick', index: 0 } }, 32, 24)
+  assert.ok(rPick.text.includes('ACCOUNTS') && rPick.buttons.some(b => b.action === 'acct-new'))
+  assert.ok(rPick.text.split('\n').every(l => strWidth(l) <= 32))
+  const rNew = render({ crew: [], tasks: [], usage: [], relay: {}, lan: { machines: [] }, acctPicker: { mode: 'new', cli: 'codex', nameBuf: '2', err: '' } }, 32, 16)
+  assert.ok(rNew.text.includes('NEW CODEX') && rNew.buttons.some(b => b.action === 'acct-create-pane'))
+  assert.ok(rNew.text.split('\n').every(l => strWidth(l) <= 32))
+})
+
+test('renderAccountPickerView shows compact usage % and scrolls selected row + buttons into view', async () => {
+  const { renderAccountPickerView } = await import('./radar.mjs')
+  const { strWidth } = await import('./width.mjs')
+  const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '')
+  const st = {
+    accounts: [
+      { cli: 'claude', account: 'main', inTmux: true, limits: [{ name: '5h', pct: 99 }] },
+      { cli: 'codex', account: 'main', inTmux: false, limits: [{ name: 'mo', pct: 40 }] },
+      { cli: 'agy', account: 'main', inTmux: false, limits: [{ group: 'gem', name: 'wk', pct: 56 }, { group: 'c+g', name: 'wk', pct: 12 }] },
+    ],
+    agySaved: ['a2', 'a3', 'a4', 'a5'],
+    acctPicker: { mode: 'pick', index: 999, scroll: 0 },
+  }
+  const wide = renderAccountPickerView({ ...st, acctPicker: { mode: 'pick', index: 0, scroll: 0 } }, 36, 30)
+  const wideText = strip(wide.text)
+  assert.match(wideText, /5h 99%/)
+  assert.match(wideText, /mo 40%/)
+  assert.match(wideText, /gem 56%/)
+  assert.ok(wide.text.split('\n').every(l => strWidth(l) <= 36))
+
+  const scrolled = renderAccountPickerView(st, 32, 10)
+  const lines = scrolled.text.split('\n')
+  assert.equal(lines.length, 10)
+  assert.ok(lines.every(l => strWidth(l) <= 32))
+  assert.ok(st.acctPicker.scroll > 0)
+  const selLineIdx = lines.findIndex(l => strip(l).includes('▶'))
+  assert.ok(selLineIdx >= 2 && selLineIdx < 9)
+  const newAgyBtn = scrolled.buttons.find(b => b.action === 'acct-new' && b.cli === 'agy')
+  assert.ok(newAgyBtn && newAgyBtn.row === selLineIdx)
+  assert.ok(scrolled.buttons.every(b => b.row >= 0 && b.row < 9))
+})
+
+test('room.mjs aiPanes orders current tmux window first and meet skips closed panes', async () => {
+  const { aiPanes, meet } = await import('./room.mjs')
+  const tmuxOut = [
+    '%90\tclaude\t@1',
+    '%113\tnode\t@5',
+    '%114\tcodex\t@5',
+    '%118\tagy\t@2',
+    '%119\tagy-real\t@5',
+    '%120\tzsh\t@5',
+  ].join('\n')
+  const panes = await aiPanes('%113', {
+    tmux: async () => tmuxOut,
+    peers: new Map([
+      ['%114', { pane: '%114', cli: 'codex', name: 'codex-1' }],
+      ['%118', { pane: '%118', cli: 'agy', name: 'agy-core' }],
+      ['%119', { pane: '%119', cli: 'agy', name: 'agy-ui' }],
+    ]),
+  })
+  assert.deepEqual(panes.map(p => p.pane), ['%114', '%119', '%90', '%118'])
+  assert.deepEqual(panes.map(p => p.name), ['codex-1', 'agy-ui', 'claude-90', 'agy-core'])
+
+  const typed = []
+  const logs = []
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-dead-'))
+  const st = await meet({
+    topic: 'dead pane test',
+    members: [
+      { pane: '%999', cli: 'claude', name: 'dead-claude' },
+      { pane: '%114', cli: 'codex', name: 'codex-1' },
+    ],
+    rounds: 1,
+    outDir,
+    roomsDir: path.join(HOME, 'rooms-dead'),
+    wait: async () => {},
+    log: msg => logs.push(msg),
+    notify: () => {},
+    tmux: async (_c, args) => {
+      if (args[0] === 'list-panes') return '%114\n'
+      if (args[0] === 'send-keys') {
+        typed.push({ target: args[2], args })
+        return ''
+      }
+      if (args[0] === 'capture-pane') return String(typed.length)
+      return ''
+    },
+    stopped: () => typed.some(t => t.target === '%114' && t.args.at(-1) === 'Enter'),
+  })
+  assert.ok(!typed.some(t => t.target === '%999'))
+  assert.ok(logs.some(l => l.includes('dead-claude') && l.includes('%999')))
+  assert.ok(st.transcript.includes('pane %999 closed'))
+})
+
+test('cloud-agent.mjs roomsSummary and worker.mjs /api/room -> handleRoomCmd with stubbed tmux', async t => {
+  const { roomsSummary, handleRoomCmd } = await import('./cloud-agent.mjs')
+  const { Hub } = await import('../ai-remote/cloud/worker.mjs')
+
+  // 1. roomsSummary from temp rooms dir: newest first, max 5, last 30 lines, <= 600 chars
+  const roomsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rooms-sum-'))
+  t.after(() => fs.rmSync(roomsDir, { recursive: true, force: true }))
+  for (let i = 1; i <= 6; i++) {
+    const d = path.join(roomsDir, `r${i}`)
+    fs.mkdirSync(d, { recursive: true })
+    fs.writeFileSync(path.join(d, 'room.json'), JSON.stringify({
+      id: `r${i}`,
+      mode: i === 6 ? 'review' : 'discuss',
+      topic: `Topic ${i}`,
+      status: i === 6 ? 'talking' : i === 5 ? 'paused' : 'done',
+      speaking: i === 6 ? 'agy-1' : '',
+      turn: i,
+      turns: 6,
+      members: [{ name: 'agy-1', cli: 'agy', pane: '%69' }],
+      decision: i === 4 ? 'GO' : '',
+      plan: i === 4 ? '/tmp/plan.md' : '',
+      updatedAt: 1000 + i * 100,
+    }))
+    const lines = Array.from({ length: 35 }, (_, j) => `- **agy-1:** msg ${j} ${'x'.repeat(700)}`).join('\n') + '\n'
+    fs.writeFileSync(path.join(d, 'transcript.md'), `# Topic ${i}\n\n${lines}`)
+  }
+
+  const summary = roomsSummary(roomsDir)
+  assert.equal(summary.length, 5)
+  assert.deepEqual(summary.map(r => r.id), ['r6', 'r5', 'r4', 'r3', 'r2'])
+  assert.equal(summary[0].status, 'running')
+  assert.equal(summary[1].status, 'paused')
+  assert.equal(summary[2].status, 'done')
+  assert.equal(summary[2].decision, 'GO')
+  assert.equal(summary[2].plan, '/tmp/plan.md')
+  assert.equal(summary[0].messages.length, 30)
+  assert.ok(summary[0].messages[0].text.startsWith('msg 5 '))
+  assert.equal(summary[0].messages[0].text.length, 600)
+
+  // 2. worker.mjs Hub: /api/room validation + queuing + /agent/sync + /api/status rooms
+  const hub = new Hub()
+  const post = (p, body) => hub.fetch(new Request(`https://relay.test${p}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+  const badRoom = await post('/api/room', { action: 'bogus' })
+  assert.equal(badRoom.status, 400)
+  const badStart = await post('/api/room', { action: 'start', topic: '  ' })
+  assert.equal(badStart.status, 400)
+
+  const qStart = await (await post('/api/room', {
+    action: 'start', topic: 'Ship v2', mode: 'debate', panes: ['%114', '%999'], rounds: 3,
+  })).json()
+  assert.equal(qStart.ok, true)
+  assert.ok(qStart.id)
+
+  const qSay = await (await post('/api/room', { action: 'say', room: 'r6', text: 'Focus on tests' })).json()
+  assert.equal(qSay.ok, true)
+
+  const qStop = await (await post('/api/room', { action: 'stop', room: 'r6' })).json()
+  assert.equal(qStop.ok, true)
+
+  const sync = await (await post('/agent/sync', { machine: 'Mac', mid: 'm1', peers: [], tasks: [], rooms: summary })).json()
+  assert.equal(sync.cmds.length, 3)
+  assert.equal(sync.cmds[0].kind, 'room')
+  assert.equal(sync.cmds[0].action, 'start')
+  assert.equal(sync.cmds[1].action, 'say')
+  assert.equal(sync.cmds[2].action, 'stop')
+
+  const statusRes = await (await hub.fetch(new Request('https://relay.test/api/status'))).json()
+  assert.equal(statusRes.rooms.length, 5)
+  assert.equal(statusRes.rooms[0].id, 'r6')
+
+  // 3. cloud-agent handleRoomCmd action mapping with stubbed tmux
+  const calls = []
+  const logs = []
+  const stubTmux = async (_c, args) => {
+    calls.push(args)
+    if (args[0] === 'list-panes' && args.includes('#{pane_id}\t#{pane_current_command}\t#{window_id}')) {
+      return '%114\tcodex\t@5\n%119\tagy\t@5\n'
+    }
+    if (args[0] === 'list-panes') {
+      return '%113\troom\troom-topic-6\n%114\t\tcodex\n'
+    }
+    return ''
+  }
+
+  const startRes = await handleRoomCmd(sync.cmds[0], { roomsDir, tmux: stubTmux, log: m => logs.push(m) })
+  assert.equal(startRes.ok, true)
+  assert.deepEqual(startRes.panes, ['%114']) // %999 dropped
+  // Opens in the background tmux session "phone" (created here, since the stub lists no sessions).
+  const nw = calls.find(a => a[0] === 'new-session' || a[0] === 'new-window')
+  assert.ok(nw)
+  assert.deepEqual(nw.slice(0, 4), ['new-session', '-d', '-s', 'phone'])
+  assert.equal(nw[4], '-n')
+  assert.match(nw[5], /^room-ship-v2$/)
+  assert.match(nw[6], /room\.mjs' 'Ship v2' --mode 'debate' --rounds 3 --panes '%114'/)
+
+  const noLive = await handleRoomCmd({ kind: 'room', action: 'start', topic: 'X', panes: ['%999'] }, { roomsDir, tmux: stubTmux, log: m => logs.push(m) })
+  assert.equal(noLive.ok, false)
+
+  const sayRes = await handleRoomCmd(sync.cmds[1], { roomsDir, tmux: stubTmux, log: m => logs.push(m) })
+  assert.equal(sayRes.ok, true)
+  assert.match(fs.readFileSync(path.join(roomsDir, 'r6', 'transcript.md'), 'utf8'), /- \*\*you:\*\* Focus on tests/)
+
+  const stopRes = await handleRoomCmd(sync.cmds[2], { roomsDir, tmux: stubTmux, log: m => logs.push(m) })
+  assert.equal(stopRes.ok, true)
+  assert.equal(stopRes.pane, '%113')
+  assert.ok(calls.some(a => a[0] === 'send-keys' && a[2] === '%113' && a[3] === 'q'))
+
+  const unknownStop = await handleRoomCmd(
+    { kind: 'room', action: 'stop', room: 'r5' },
+    { roomsDir, tmux: async () => '', log: m => logs.push(m) }
+  )
+  assert.equal(unknownStop.ok, false)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(roomsDir, 'r5', 'room.json'), 'utf8')).status, 'paused')
+})
+
+test('accounts.mjs: accounts removed in HR stay gone unless running', async () => {
+  const { buildAccounts, readRemoved } = await import('./accounts.mjs')
+  const cache = [{ cli: 'claude', account: 'main', limits: [], at: 0 }, { cli: 'claude', account: '2', limits: [], at: 0 }, { cli: 'agy', account: 'old', limits: [], at: 0 }]
+  const removed = new Set(['claude:2', 'agy:old'])
+  const keys = l => l.map(a => `${a.cli}:${a.account}`)
+  assert.deepEqual(keys(buildAccounts({ cache, known: ['claude:2'], removed })), ['claude:main'])
+  assert.deepEqual(keys(buildAccounts({ cache, removed, inTmux: new Set(['agy:old']) })), ['claude:main', 'agy:old'])
+  const f = path.join(os.tmpdir(), `removed-${process.pid}.json`)
+  fs.writeFileSync(f, '["codex:x"]'); assert.ok(readRemoved(f).has('codex:x')); fs.rmSync(f)
+  assert.equal(readRemoved(f).size, 0)
+})
+
+test('server.mjs: link_usage formats cached accounts, emails, display names, resetsAt, excludes removed, never leaks tokens', async t => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'link-usage-home-'))
+  const linkHome = path.join(fakeHome, '.ai-link')
+  fs.mkdirSync(linkHome, { recursive: true })
+  fs.mkdirSync(path.join(fakeHome, '.ai-accounts', 'claude', '2'), { recursive: true })
+  fs.mkdirSync(path.join(fakeHome, '.ai-accounts', 'agy'), { recursive: true })
+  t.after(() => fs.rmSync(fakeHome, { recursive: true, force: true }))
+
+  const in90MinMs = Date.now() + 90 * 60_000
+  const in3DaysSec = Math.floor((Date.now() + 3 * 86400_000) / 1000)
+  fs.writeFileSync(path.join(linkHome, 'usage-accounts.json'), JSON.stringify([
+    { cli: 'claude', account: 'main', inTmux: true, at: Date.now(), limits: [{ name: '5h', pct: 80, resetsAt: new Date(in90MinMs).toISOString() }, { name: 'wk', pct: 20, resetsAt: in3DaysSec }] },
+    { cli: 'claude', account: '2', inTmux: false, at: Date.now(), limits: [{ name: '5h', pct: 10, resetsAt: in90MinMs }] },
+    { cli: 'codex', account: 'main', inTmux: true, at: Date.now(), limits: [{ name: 'mo', pct: 45, resetsAt: in3DaysSec }] },
+    { cli: 'codex', account: '2', inTmux: false, at: Date.now(), limits: [{ name: 'mo', pct: 5, resetsAt: in3DaysSec }] },
+    { cli: 'codex', account: 'ghost', inTmux: false, at: Date.now(), limits: [{ name: 'mo', pct: 0, resetsAt: in3DaysSec }] },
+    { cli: 'agy', account: 'main', inTmux: false, at: Date.now(), limits: [{ group: 'gem', name: 'wk', pct: 100, resetsAt: in90MinMs }, { group: 'c+g', name: '5h', pct: 0, off: true }] },
+    { cli: 'agy', account: '3', inTmux: true, at: Date.now(), limits: [{ group: 'gem', name: 'wk', pct: 12, resetsAt: in3DaysSec }] },
+  ]))
+  fs.writeFileSync(path.join(linkHome, 'removed-accounts.json'), JSON.stringify(['codex:ghost']))
+  fs.writeFileSync(path.join(linkHome, 'account-names.json'), JSON.stringify({ 'codex:2': 'Work Codex' }))
+  fs.writeFileSync(path.join(fakeHome, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'main@claude.test', accessToken: 'SECRET_TOK_123' } }))
+  fs.writeFileSync(path.join(fakeHome, '.ai-accounts', 'claude', '2', '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'two@claude.test', refreshToken: 'SECRET_REF_456' } }))
+  fs.writeFileSync(path.join(linkHome, 'agy-emails.json'), JSON.stringify({ main: 'agy1@test.dev', '3': 'agy3@test.dev' }))
+  fs.writeFileSync(path.join(fakeHome, '.ai-accounts', 'agy', 'current'), '3\n')
+
+  const srv = start('claude', 'usage-tester', { HOME: fakeHome, LINK_HOME: linkHome, LINK_TTY: '' })
+  t.after(() => srv.stop())
+  await srv.init()
+
+  const peersRes = await srv.tool('link_peers')
+  assert.match(peersRes.text, /Usage: call link_usage for every account's limits\./)
+
+  const usageRes = await srv.tool('link_usage')
+  assert.equal(usageRes.isError, false)
+  const out = usageRes.text
+  assert.match(out, /^CLAUDE:/m)
+  assert.match(out, /^CODEX:/m)
+  assert.match(out, /^AGY:/m)
+  assert.match(out, /main \[main@claude\.test, in tmux\]: 5-hour 80% resets in \d+h \d+m, weekly 20% resets /)
+  assert.match(out, /2 \[two@claude\.test\]: 5-hour 10% resets in \d+h \d+m/)
+  assert.match(out, /Work Codex \(2\): monthly 5% resets /)
+  assert.match(out, /gem weekly FULL resets in /)
+  assert.match(out, /c\+g 5-hour off/)
+  assert.match(out, /3 \[agy3@test\.dev, active, in tmux\]: gem weekly 12% resets /)
+  assert.doesNotMatch(out, /ghost/)
+  assert.doesNotMatch(out, /NaN/)
+  assert.doesNotMatch(out, /SECRET_TOK_123|SECRET_REF_456/)
+  assert.match(out, /Most room: claude -> 2 \(max 10%\), codex -> Work Codex \(max 5%\), agy -> 3 \(max 12%\)/)
+})
+
+test('agy usage is only filed under the account that was really logged in', async () => {
+  const { agyUsageAccount } = await import('./accounts.mjs')
+  const emails = { main: 'a@x.com', 2: 'b@x.com', 3: 'c@x.com' }
+  assert.equal(agyUsageAccount({ before: '3', after: '3', liveEmail: 'c@x.com', emails }), '3')
+  assert.equal(agyUsageAccount({ before: '3', after: '3', liveEmail: 'B@x.com', emails }), '2') // current says 3, login is 2's
+  assert.equal(agyUsageAccount({ before: '2', after: '3', liveEmail: 'b@x.com', emails }), null) // switched mid-call
+  assert.equal(agyUsageAccount({ before: '3', after: '3', liveEmail: 'z@x.com', emails }), null) // unknown login
+  assert.equal(agyUsageAccount({ before: '3', after: '3', liveEmail: '', emails }), '3')
+})
+
+test('phone-summoned AIs open in the background tmux session "phone"', async () => {
+  const { openInTmux } = await import('./cloud-agent.mjs')
+  const calls = []
+  const fake = (have) => async (c, a) => { calls.push(a); return a[0] === 'list-sessions' ? have : '%9\n' }
+  assert.equal(await openInTmux({ cli: 'agy', account: '3' }, { tmux: fake('main\n25\n') }), '%9')
+  assert.deepEqual(calls.at(-1).slice(0, 6), ['new-session', '-d', '-s', 'phone', '-n', 'agy'])
+  calls.length = 0
+  await openInTmux({ cli: 'claude', account: '' }, { tmux: fake('25\nphone\n') })
+  assert.deepEqual(calls.at(-1).slice(0, 4), ['new-window', '-d', '-t', 'phone:'])
+  assert.ok(!calls.some(a => a.includes('main:') || a.includes('25:')))
+})
+
+test('cloud file relay stores chunks, queues file cmd, serves/deletes chunks, and expires after 1h', async () => {
+  const hub = new Hub()
+  const call = (url, method = 'GET', body, raw = false) => hub.fetch(new Request(`https://relay.test${url}`, {
+    method,
+    headers: raw ? {} : { 'content-type': 'application/json' },
+    ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
+  }))
+
+  const tooBig = await call('/api/file/start', 'POST', { name: 'big.bin', size: 25 * 1024 * 1024, target: { kind: 'inbox' } })
+  assert.equal(tooBig.status, 400)
+
+  const startRes = await call('/api/file/start', 'POST', { name: 'hello.txt', size: 11, target: { kind: 'studio', id: 'r1' }, note: 'check' })
+  assert.equal(startRes.status, 200)
+  const { fid } = await startRes.json()
+  assert.ok(fid)
+
+  const overChunk = await call(`/api/file/${fid}/0`, 'PUT', new Uint8Array(1024 * 1024 + 1), true)
+  assert.equal(overChunk.status, 413)
+
+  const p0 = await call(`/api/file/${fid}/0`, 'PUT', new TextEncoder().encode('hello '), true)
+  assert.equal(p0.status, 200)
+  const p1 = await call(`/api/file/${fid}/1`, 'PUT', new TextEncoder().encode('world'), true)
+  assert.equal(p1.status, 200)
+
+  const doneRes = await call(`/api/file/${fid}/done`, 'POST', { chunks: 2 })
+  assert.equal(doneRes.status, 200)
+
+  const sync = await (await call('/agent/sync', 'POST', { machine: 'mac', mid: 'm', peers: [], tasks: [], files: [{ name: 'a.txt', size: 5, path: '/tmp/a.txt', at: 1, ok: true }] })).json()
+  assert.deepEqual({ ...sync.cmds[0], at: undefined }, { cid: 1, at: undefined, kind: 'file', type: 'file', fid, name: 'hello.txt', size: 11, chunks: 2, target: { kind: 'studio', id: 'r1' }, note: 'check' })
+
+  const status = await (await call('/api/status')).json()
+  assert.equal(status.files.length, 1)
+  assert.equal(status.files[0].name, 'a.txt')
+
+  const g0 = await call(`/api/file/${fid}/0`)
+  assert.equal(g0.status, 200)
+  assert.equal(await g0.text(), 'hello ')
+
+  const del = await call(`/api/file/${fid}`, 'DELETE')
+  assert.equal(del.status, 200)
+  assert.equal((await call(`/api/file/${fid}/0`)).status, 404)
+
+  // Expiry after 1 hour
+  const s2 = await (await call('/api/file/start', 'POST', { name: 'old.txt', size: 1, target: { kind: 'inbox' } })).json()
+  await call(`/api/file/${s2.fid}/0`, 'PUT', new TextEncoder().encode('x'), true)
+  const meta = await hub.storage.get(`filemeta:${s2.fid}`)
+  meta.createdAt = Date.now() - (60 * 60 * 1000 + 1000)
+  await hub.storage.put(`filemeta:${s2.fid}`, meta)
+  assert.equal((await call(`/api/file/${s2.fid}/0`)).status, 404)
+})
+
+test('cloud-agent file handler saves to studio, inbox with (2) clash, sanitizes names, and types into session', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'link-file-'))
+  const homeDir = path.join(root, 'home')
+  const linkHome = path.join(root, 'link')
+  const studioDir = path.join(root, 'studio-folder')
+  fs.mkdirSync(homeDir, { recursive: true })
+  fs.mkdirSync(linkHome, { recursive: true })
+  fs.mkdirSync(studioDir, { recursive: true })
+  fs.writeFileSync(path.join(linkHome, 'office-rooms.json'), JSON.stringify([{ id: 's1', name: 'Lab', folder: studioDir }]))
+
+  assert.equal(safeFileName('../../etc/passwd').includes('/'), false)
+  assert.equal(safeFileName('../../etc/passwd').includes('..'), false)
+
+  const hub = new Hub()
+  const fetchImpl = (url, opts = {}) => hub.fetch(new Request(url, opts))
+  const upload = async (name, bytes, target, note = '') => {
+    const { fid } = await (await fetchImpl('https://relay.test/api/file/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, size: bytes.length, target, note }) })).json()
+    await fetchImpl(`https://relay.test/api/file/${fid}/0`, { method: 'PUT', body: bytes })
+    return { kind: 'file', fid, name, size: bytes.length, chunks: 1, target, note }
+  }
+
+  const filesList = []
+  const typed = []
+  const type = async (peer, text) => { typed.push({ id: peer.id, text }); return true }
+
+  // 1. Studio target + path-escape sanitizing
+  const c1 = await upload('../shot.png', Buffer.from('PNGDATA'), { kind: 'studio', id: 's1' })
+  const r1 = await handleFileCmd(c1, [], { base: 'https://relay.test', fetchImpl, homeDir, linkHome, type, filesList })
+  assert.equal(r1.ok, true)
+  assert.equal(path.dirname(r1.path), studioDir)
+  assert.equal(fs.readFileSync(r1.path, 'utf8'), 'PNGDATA')
+  assert.equal((await fetchImpl(`https://relay.test/api/file/${c1.fid}/0`)).status, 404)
+
+  // 2. Inbox target + clash -> " (2)"
+  const c2 = await upload('note.txt', Buffer.from('first'), { kind: 'inbox' })
+  const r2 = await handleFileCmd(c2, [], { base: 'https://relay.test', fetchImpl, homeDir, linkHome, type, filesList })
+  assert.equal(r2.path, path.join(homeDir, 'AI Link Inbox', 'note.txt'))
+
+  const c3 = await upload('note.txt', Buffer.from('second'), { kind: 'inbox' })
+  const r3 = await handleFileCmd(c3, [], { base: 'https://relay.test', fetchImpl, homeDir, linkHome, type, filesList })
+  assert.equal(r3.path, path.join(homeDir, 'AI Link Inbox', 'note (2).txt'))
+
+  // 3. Session target -> saved to inbox + typed into pane
+  const c4 = await upload('spec.md', Buffer.from('# hi'), { kind: 'session', id: 'p1' }, 'please read')
+  const r4 = await handleFileCmd(c4, [{ id: 'p1', pane: '%1' }], { base: 'https://relay.test', fetchImpl, homeDir, linkHome, type, filesList })
+  assert.equal(r4.ok, true)
+  assert.deepEqual(typed, [{ id: 'p1', text: `[phone file] ${r4.path} please read` }])
+  assert.equal(filesList.length, 4)
+  assert.equal(filesList[0].name, 'spec.md')
+})
+
+// office.mjs uses only injected tmux/sleep functions here; tests never open real AI sessions.
+import { startOffice, hireWorker, addTask, updateTask, setStatus, setReport, addLog, stopOffice } from './office.mjs'
+
+test('office start creates project and brief, starts the office boss pane, then kicks off after registration', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-office-start-'))
+  fs.mkdirSync(path.join(home, 'office', 'requests'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'office', 'requests', 'pid123.json'), JSON.stringify({
+    pid: 'pid123', goal: 'Ship the app', folder: '/tmp/project', roomId: 'room1',
+    boss: { name: 'Ada', cli: 'agy', account: 'main', jobPrompt: 'Lead carefully.' },
+    team: { maxWorkers: 2, workerIds: [], allowHire: true, maxParallel: 2 }, workers: [], createdAt: new Date().toISOString(),
+  }))
+  const calls = []
+  const typed = []
+  const fakeTmux = async (bin, args) => {
+    calls.push(args)
+    if (args[0] === 'list-sessions') return ''
+    if (args[0] === 'new-session') {
+      fs.mkdirSync(path.join(home, 'peers'), { recursive: true })
+      fs.writeFileSync(path.join(home, 'peers', 'boss.json'), JSON.stringify({ id: 'peer1', name: 'boss-Ada', pane: '%1' }))
+      return '%1'
+    }
+    if (args[0] === 'send-keys' && args[3] === '-l') typed.push(args[args.length - 1])
+    return ''
+  }
+  const started = await startOffice('pid123', { home, tmux: fakeTmux, sleepFn: async () => {}, waitMs: 0 })
+  assert.equal(started.pane, '%1')
+  assert.ok(calls.some(a => a[0] === 'new-session' && a.includes('office')))
+  const project = JSON.parse(fs.readFileSync(path.join(home, 'office', 'projects', 'pid123.json')))
+  assert.equal(project.status, 'planning')
+  assert.deepEqual(project.tmux, { session: 'office', window: 'boss-pid123' })
+  assert.equal(project.panes[0].isBoss, true)
+  const brief = fs.readFileSync(path.join(home, 'office', 'briefs', 'pid123-boss.md'), 'utf8')
+  assert.ok(brief.includes('Lead carefully.'))
+  assert.ok(brief.trimEnd().endsWith('First call the link tool link_office to see your studio, team, tasks and files.'))
+  assert.match(calls.find(a => a[0] === 'new-session').at(-1), /AI_LINK_WORKER_ID=/)
+  assert.match(calls.find(a => a[0] === 'new-session').at(-1), /boss:pid123/)
+  assert.equal(typed.length, 2) // non-Claude brief, then kickoff, after registration
+  assert.match(typed[1], /Kickoff: Deliver the goal/)
+})
+
+test('office hire enforces allowHire and maxWorkers, then adds a tiled worker pane', async () => {
+  const makeHome = (allowHire, panes) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-office-hire-'))
+    fs.mkdirSync(path.join(home, 'office', 'projects'), { recursive: true })
+    fs.mkdirSync(path.join(home, 'office', 'requests'), { recursive: true })
+    const project = { id: 'hire1', goal: 'Build', folder: '/tmp', team: { maxWorkers: 1, allowHire }, tmux: { session: 'office', window: 'boss-hire1' }, panes, tasks: [], log: [], status: 'working' }
+    fs.writeFileSync(path.join(home, 'office', 'projects', 'hire1.json'), JSON.stringify(project))
+    fs.writeFileSync(path.join(home, 'office', 'requests', 'hire1.json'), JSON.stringify({ pid: 'hire1', goal: 'Build', folder: '/tmp', boss: { name: 'Ada', cli: 'claude' } }))
+    return home
+  }
+  const bossPane = { pane: '%boss', name: 'boss-Ada', cli: 'claude', isBoss: true }
+  let calls = 0
+  const noHire = makeHome(false, [bossPane])
+  await assert.rejects(hireWorker('hire1', 'claude', 'main', 'Worker', 'ENG', '', { home: noHire, tmux: async () => { calls++; return '' } }), /Hiring is disabled/)
+  const maxed = makeHome(true, [bossPane, { pane: '%w', name: 'Picked', cli: 'codex', isBoss: false }])
+  await assert.rejects(hireWorker('hire1', 'claude', 'main', 'Worker', 'ENG', '', { home: maxed, tmux: async () => { calls++; return '' } }), /Worker limit reached/)
+  assert.equal(calls, 0)
+
+  const home = makeHome(true, [bossPane])
+  const workerCalls = []
+  const fakeTmux = async (bin, args) => {
+    workerCalls.push(args)
+    if (args[0] === 'split-window') {
+      fs.mkdirSync(path.join(home, 'peers'), { recursive: true })
+      fs.writeFileSync(path.join(home, 'peers', 'worker.json'), JSON.stringify({ id: 'peer2', name: 'Worker', pane: '%2' }))
+      return '%2'
+    }
+    return ''
+  }
+  const hired = await hireWorker('hire1', 'codex', 'main', 'Worker', 'ENG', 'Engineer', { home, tmux: fakeTmux, sleepFn: async () => {}, waitMs: 0 })
+  assert.equal(hired.name, 'Worker')
+  assert.ok(workerCalls.some(a => a[0] === 'split-window' && a.includes('office:boss-hire1')))
+  assert.ok(workerCalls.some(a => a[0] === 'select-layout' && a.includes('tiled')))
+  const project = JSON.parse(fs.readFileSync(path.join(home, 'office', 'projects', 'hire1.json')))
+  assert.equal(project.panes.length, 2)
+  assert.equal(project.panes[1].isBoss, false)
+  const brief = fs.readFileSync(path.join(home, 'office', 'briefs', 'hire1-Worker.md'), 'utf8')
+  assert.ok(brief.trimEnd().endsWith('First call the link tool link_office to see your studio, team, tasks and files.'))
+})
+
+test('office task, status, report and log commands atomically update the project file', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-office-update-'))
+  fs.mkdirSync(path.join(home, 'office', 'projects'), { recursive: true })
+  const file = path.join(home, 'office', 'projects', 'update1.json')
+  fs.writeFileSync(file, JSON.stringify({ id: 'update1', status: 'planning', tasks: [], log: [], report: '', updatedAt: '' }))
+  const tid = addTask('update1', 'Ship feature', 'ENG', { home })
+  updateTask('update1', tid, 'doing', 'Implementing', 'Worker A', { home })
+  setStatus('update1', 'reviewing', { home })
+  setReport('update1', 'All done', { home })
+  addLog('update1', 'Final check', { home })
+  const project = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(project.tasks[0].status, 'doing')
+  assert.equal(project.tasks[0].result, 'Implementing')
+  assert.equal(project.tasks[0].assigneeId, 'Worker A')
+  assert.equal(project.status, 'reviewing')
+  assert.equal(project.report, 'All done')
+  assert.ok(project.log.length >= 5)
+  assert.equal(fs.readdirSync(path.dirname(file)).some(n => n.endsWith('.tmp')), false)
+})
+
+test('office stop kills the project window and marks the project failed', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-office-stop-'))
+  fs.mkdirSync(path.join(home, 'office', 'projects'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'office', 'projects', 'stop1.json'), JSON.stringify({ id: 'stop1', status: 'working', tasks: [], log: [], tmux: { session: 'office', window: 'boss-stop1' } }))
+  let killed
+  const project = await stopOffice('stop1', { home, tmux: async (bin, args) => { killed = args; return '' } })
+  assert.deepEqual(killed, ['kill-window', '-t', 'office:boss-stop1'])
+  assert.equal(project.status, 'failed')
+  assert.match(project.log.at(-1), /cancelled/)
+})
+
+test('office-context: worker found by AI_LINK_WORKER_ID shows role, dept, studio, task, folder and building', async () => {
+  const { buildOfficeContext } = await import('./office-context.mjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'link-ctx-worker-'))
+  const home = path.join(root, 'home')
+  const studioA = path.join(root, 'studio-a')
+  const studioB = path.join(root, 'studio-b')
+  fs.mkdirSync(path.join(home, 'office', 'projects'), { recursive: true })
+  fs.mkdirSync(path.join(home, 'peers'), { recursive: true })
+  fs.mkdirSync(path.join(studioA, 'src'), { recursive: true })
+  fs.mkdirSync(studioB, { recursive: true })
+  fs.writeFileSync(path.join(studioA, 'README.md'), 'hello studio')
+  fs.writeFileSync(path.join(studioA, 'src', 'app.mjs'), 'console.log(1)')
+
+  fs.writeFileSync(path.join(home, 'office-rooms.json'), JSON.stringify([
+    { id: 'r1', name: 'Studio A', folder: studioA, colorIndex: 0 },
+    { id: 'r2', name: 'Studio B', folder: studioB, colorIndex: 1 },
+  ]))
+  fs.writeFileSync(path.join(home, 'office-workers.json'), JSON.stringify([
+    { id: 'boss-1', name: 'Pip', role: 'Boss', department: 'BOSS', cli: 'claude', workingDir: studioA, state: 'idle', roomId: 'r1', isBoss: true },
+    { id: 'w-byte', name: 'Byte', role: 'Systems Engineer', department: 'ENG', cli: 'codex', workingDir: studioA, state: 'working', roomId: 'r1', isBoss: false, jobPrompt: 'Focus on link_office reliability.' },
+    { id: 'w-nova', name: 'Nova', role: 'Designer', department: 'DESIGN', cli: 'agy', workingDir: studioB, state: 'idle', roomId: 'r2', isBoss: false },
+  ]))
+  fs.writeFileSync(path.join(home, 'office', 'projects', 'p1.json'), JSON.stringify({
+    id: 'p1',
+    goal: 'Ship link_office tool',
+    roomId: 'r1',
+    bossId: 'boss-1',
+    status: 'working',
+    tasks: [
+      { id: 't1', title: 'Build office-context.mjs', dept: 'ENG', assigneeId: 'w-byte', status: 'doing' },
+      { id: 't2', title: 'Review copy', dept: 'DESIGN', assigneeId: 'w-nova', status: 'todo' },
+    ],
+    panes: [],
+    updatedAt: Date.now(),
+  }))
+
+  const text = buildOfficeContext({ home, env: { AI_LINK_WORKER_ID: 'w-byte' } })
+  assert.match(text, /WHO AM I/)
+  assert.match(text, /Name: Byte/)
+  assert.match(text, /Systems Engineer/)
+  assert.match(text, /Dept: ENG/)
+  assert.match(text, /Studio: Studio A/)
+  assert.match(text, /Boss: Pip/)
+  assert.match(text, /Build office-context\.mjs/)
+  assert.match(text, /Focus on link_office reliability\./)
+  assert.match(text, /MY STUDIO/)
+  assert.match(text, /src\//)
+  assert.match(text, /README\.md/)
+  assert.match(text, /THE BUILDING/)
+  assert.match(text, /Studio B \(1 worker\)/)
+  assert.match(text, /Ship link_office tool/)
+  assert.ok(text.length <= 4000)
+})
+
+test('office-context: pane match inside a project, folder listing capped at 40, output <= 4000 chars, missing files safe', async () => {
+  const { buildOfficeContext } = await import('./office-context.mjs')
+
+  // 1. Completely missing home -> friendly text, no crash
+  const emptyHome = path.join(os.tmpdir(), `link-ctx-missing-${Date.now()}`)
+  const missingText = buildOfficeContext({ home: emptyHome, env: {}, pane: '', peerName: 'lone-ai' })
+  assert.match(missingText, /WHO AM I/)
+  assert.match(missingText, /MY STUDIO/)
+  assert.match(missingText, /THE BUILDING/)
+  assert.match(missingText, /No studios configured/)
+  assert.ok(missingText.length <= 4000)
+
+  // 2. Pane match in project + 55 entries capped at 40 + huge data clamped to <= 4000 chars
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'link-ctx-pane-'))
+  const home = path.join(root, 'home')
+  const folder = path.join(root, 'big-studio')
+  fs.mkdirSync(path.join(home, 'office', 'projects'), { recursive: true })
+  fs.mkdirSync(path.join(home, 'office', 'briefs'), { recursive: true })
+  fs.mkdirSync(folder, { recursive: true })
+
+  fs.mkdirSync(path.join(folder, 'dir-00'))
+  for (let i = 1; i <= 54; i++) {
+    fs.writeFileSync(path.join(folder, `file-${String(i).padStart(2, '0')}.txt`), `content-${i}`)
+  }
+
+  fs.writeFileSync(path.join(home, 'office-rooms.json'), JSON.stringify([
+    { id: 'r-big', name: 'Big Studio', folder, colorIndex: 0 },
+  ]))
+  const hugeTasks = Array.from({ length: 40 }, (_, i) => ({
+    id: `task-${i}`,
+    title: `Long task title ${i} ${'x'.repeat(80)}`,
+    dept: 'ENG',
+    assigneeId: 'coder-1',
+    status: i % 2 === 0 ? 'doing' : 'todo',
+  }))
+  fs.writeFileSync(path.join(home, 'office', 'projects', 'proj9.json'), JSON.stringify({
+    id: 'proj9',
+    goal: `Big project ${'g'.repeat(200)}`,
+    roomId: 'r-big',
+    bossId: 'boss-9',
+    status: 'working',
+    tasks: hugeTasks,
+    panes: [
+      { pane: '%88', name: 'boss-9', cli: 'claude', role: 'Boss', dept: 'BOSS', isBoss: true },
+      { pane: '%89', name: 'coder-1', cli: 'codex', role: 'Implementer', dept: 'ENG', isBoss: false },
+    ],
+    updatedAt: Date.now(),
+  }))
+  fs.writeFileSync(path.join(home, 'office', 'briefs', 'proj9-coder-1.md'), `Brief ${'b'.repeat(2000)}`)
+
+  const paneText = buildOfficeContext({ home, env: {}, pane: '%89', peerName: 'coder-1' })
+  assert.match(paneText, /Name: coder-1/)
+  assert.match(paneText, /Implementer/)
+  assert.match(paneText, /Big Studio/)
+  assert.match(paneText, /dir-00\//)
+  const folderLine = paneText.split('\n').find(l => l.startsWith('Folder entries (40):')) || ''
+  assert.ok(folderLine, 'expected Folder entries (40) line')
+  assert.ok(folderLine.includes('(+15 more)'))
+  assert.doesNotMatch(folderLine, /file-54\.txt/)
+  assert.ok(paneText.length <= 4000, `expected <= 4000 chars, got ${paneText.length}`)
+  assert.match(paneText, /MY STUDIO/)
+  assert.match(paneText, /THE BUILDING/)
+})
+
+test('server.mjs: link_peers hints link_office and link_office returns WHO AM I / MY STUDIO / THE BUILDING over stdio', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-srv-office-'))
+  const srv = start('claude', 'office-tester', { LINK_HOME: home, AI_LINK_WORKER_ID: '' })
+  t.after(() => srv.stop())
+  await srv.init()
+  const listRes = await srv.list()
+  assert.ok(listRes.result.tools.some(tool => tool.name === 'link_office'))
+  const peersRes = await srv.tool('link_peers')
+  assert.match(peersRes.text, /Office: call link_office to see your studio, team and tasks\./)
+  const officeRes = await srv.tool('link_office')
+  assert.match(officeRes.text, /WHO AM I/)
+  assert.match(officeRes.text, /MY STUDIO/)
+  assert.match(officeRes.text, /THE BUILDING/)
+  assert.ok(officeRes.text.length <= 4000)
+})
+
+test('room.mjs: presentation mode builds slide and talk prompts and feedback summary', async () => {
+  const { MODES, modeOf, turnPrompt, planPrompt, summaryOf } = await import('./room.mjs')
+  assert.deepEqual(MODES.present, { label: 'Presentation', short: 'present', file: 'presentation', result: 'feedback' })
+  assert.equal(modeOf('present'), 'present')
+  const base = { id: 'r17', topic: 'Design the new HQ', name: 'Ada', file: '/rooms/r17/transcript.md', round: 1, rounds: 2, others: ['Lin'] , mode: 'present', role: 'presenter' }
+  const slides = turnPrompt(base)
+  assert.match(slides, /\/rooms\/r17\/script\.md/)
+  assert.match(slides, /\/rooms\/r17\/slides\.md/)
+  assert.match(slides, /---/)
+  assert.match(slides, /# Title/)
+  assert.match(slides, /six bullets/)
+  const talk = turnPrompt({ ...base, style: 'talk' })
+  assert.match(talk, /spoken script/)
+  assert.doesNotMatch(talk, /slides\.md/)
+  const watcher = turnPrompt({ ...base, name: 'Lin', others: ['Ada'], role: 'watcher' })
+  assert.match(watcher, /exactly one useful question or piece of feedback/)
+  const answer = turnPrompt({ ...base, round: 2 })
+  assert.match(answer, /final round/)
+  const feedback = planPrompt({ id: 'r17', topic: 'Design the new HQ', name: 'Ada', file: '/rooms/r17/transcript.md', plan: '/out/presentation-design-the-new-hq.md', mode: 'present' })
+  for (const heading of ['## Score', '1 to 10', '## Strengths', '## Questions', '## Improve']) assert.ok(feedback.includes(heading), heading)
+  assert.match(summaryOf('present', '# Design\n\n## Score\n8/10\n\n## Strengths\nClear\n'), /8\/10/)
+})
+
+test('team CLI lists a throwaway tmux session; relay accepts team commands and sync exposes team data', async t => {
+  const session = `team-test-${process.pid}`
+  const runTmux = args => spawn('tmux', args, { encoding: 'utf8' })
+  const created = await new Promise(resolve => {
+    const p = spawn('tmux', ['new-session', '-d', '-s', session, 'sleep 30'])
+    p.on('close', code => resolve(code))
+  })
+  assert.equal(created, 0)
+  t.after(() => { try { spawn('tmux', ['kill-session', '-t', session]) } catch {} })
+  const listed = await new Promise(resolve => {
+    const p = spawn('node', ['./team.mjs', 'list', '--session', session], { cwd: path.dirname(new URL(import.meta.url).pathname) })
+    let out = ''; p.stdout.on('data', b => { out += b }); p.on('close', code => resolve({ code, out }))
+  })
+  assert.equal(listed.code, 0)
+  const parsed = JSON.parse(listed.out)
+  assert.equal(parsed.session, session)
+  // A global session-created hook adds radar + room panes to every new session.
+  const workers = parsed.panes.filter(p => p.role === 'worker')
+  assert.equal(workers.length, 1)
+  assert.ok(parsed.panes.every(p => ['worker', 'radar', 'room'].includes(p.role)))
+
+  const hub = new Hub()
+  const post = (url, body) => hub.fetch(new Request(`https://relay.test${url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  assert.equal((await post('/api/team', { action: 'start', workers: 1, mix: 'agy', session: 'team-try' })).status, 200)
+  assert.equal((await post('/api/team', { action: 'model' })).status, 400)
+  await post('/agent/sync', { machine: 'test', mid: 't', peers: [], tasks: [], team: [{ pane: '%9', name: 'agy-1', cli: 'agy', role: 'worker' }], teamModels: { agy: ['model-a'] } })
+  const status = await hub.fetch(new Request('https://relay.test/api/status'))
+  const data = await status.json()
+  assert.deepEqual(data.team, [{ pane: '%9', name: 'agy-1', cli: 'agy', role: 'worker' }])
+  assert.deepEqual(data.teamModels.agy, ['model-a'])
+})
+
+test('team stats builds descendant tree, excludes link server, and reports resource totals', async () => {
+  const { statsData } = await import('./team.mjs')
+  const ps = [
+    'PID PPID ELAPSED %CPU RSS COMMAND',
+    '100 1 01:00:00 1.0 100000 /usr/bin/claude',
+    '104 100 00:25:00 0.5 30000 /opt/homebrew/bin/codex --model gpt-6-luna',
+    '101 100 00:20:00 3.0 20480 /bin/sleep 120',
+    '102 100 00:19:00 0.1 8192 node /link-bridge/server.mjs',
+    '103 101 00:10:00 2.5 10240 node worker-child.mjs',
+  ].join('\n')
+  const exec = (bin, args) => {
+    if (bin === 'tmux') return '%4\tworker\tLINK_NAME=codex-4 codex\t100\t\t'
+    if (bin === 'sysctl') return 'vm.swapusage: total = 100M used = 10.00M free = 90M'
+    throw new Error(`unexpected ${bin} ${args}`)
+  }
+  const data = statsData('s:0', exec, ps)
+  // Totals cover the whole pane tree (AI + children + MCP server); procs are only killable children.
+  assert.equal(data.panes[0].cpu, 7.1)
+  assert.equal(data.panes[0].memMB, 165)
+  assert.deepEqual(data.panes[0].procs.map(p => p.pid), [101, 103])
+  assert.ok(data.mac.load1 >= 0 && data.mac.memFreePct > 0)
+  assert.equal(data.mac.swapUsedMB, 10)
+})
+
+test('team kill refuses an unrelated pid and kills only a sleep child in a throwaway tmux session', async t => {
+  const { killChild } = await import('./team.mjs')
+  const { spawnSync } = await import('node:child_process')
+  const unrelated = await killChild(process.pid, () => { throw new Error('should not need ps for invalid tree') }, async () => {}, () => {})
+  assert.deepEqual(unrelated, { ok: false, reason: 'not a worker child' })
+
+  const session = `team-kill-test-${process.pid}`
+  const made = spawnSync('tmux', ['new-session', '-d', '-s', session, "sh -c 'sleep 60; true'"])
+  assert.equal(made.status, 0, made.stderr?.toString())
+  t.after(() => { spawnSync('tmux', ['kill-session', '-t', session]) })
+  const { statsData } = await import('./team.mjs')
+  // A global hook adds radar/room panes to new sessions: look through every pane.
+  const rows = statsData(session).panes.flatMap(p => p.procs)
+  const sleeper = rows.find(p => /sleep 60/.test(p.cmd))
+  assert.ok(sleeper, JSON.stringify(rows))
+  const killed = await killChild(sleeper.pid)
+  assert.deepEqual(killed, { ok: true, pid: sleeper.pid })
+})
+
+test('team presets save, list, validate and delete in a temporary home', async () => {
+  const { main } = await import('./team.mjs')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'team-presets-'))
+  const spec = JSON.stringify({ hostModel: 'sonnet', dir: '/tmp', workers: [{ cli: 'agy', model: 'gemini-fast', name: 'pixel-1' }] })
+  const saved = await main(['preset', 'save', '--name', 'Pixel team', '--spec', spec], { home })
+  assert.equal(saved.ok, true)
+  assert.equal((await main(['preset', 'list'], { home })).presets[0].name, 'Pixel team')
+  assert.equal((await main(['preset', 'delete', '--name', 'Pixel team'], { home })).ok, true)
+  assert.deepEqual((await main(['preset', 'list'], { home })).presets, [])
+  assert.equal((await main(['preset', 'save', '--name', 'oops', '--spec', '{"workers":[{"cli":"bash"}]}'], { home })).ok, false)
+})
+
+test('server.mjs link_hire enforces boss identity and studio hire limit, then writes request inbox JSON', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'link-hire-'))
+  const rooms = [{ id: 'studio-1', name: 'Creative', hireLimit: 1 }]
+  const workers = [
+    { id: 'boss-1', name: 'Boss Luna', roomId: 'studio-1', isBoss: true },
+    { id: 'worker-1', name: 'Pixel', roomId: 'studio-1', isBoss: false },
+  ]
+  fs.writeFileSync(path.join(home, 'office-rooms.json'), JSON.stringify(rooms))
+  fs.writeFileSync(path.join(home, 'office-workers.json'), JSON.stringify(workers))
+  const nonBoss = start('claude', 'Pixel', { LINK_HOME: home, AI_LINK_WORKER_ID: 'worker-1' })
+  t.after(() => nonBoss.stop())
+  await nonBoss.init()
+  const denied = await nonBoss.tool('link_hire', { cli: 'agy', job: 'Create visual assets' })
+  assert.match(denied.text, /Only a studio boss can hire/)
+  assert.deepEqual(fs.existsSync(path.join(home, 'studio-inbox')) ? fs.readdirSync(path.join(home, 'studio-inbox')) : [], [])
+
+  const boss = start('claude', 'Boss Luna', { LINK_HOME: home, AI_LINK_WORKER_ID: 'boss:1234' })
+  t.after(() => boss.stop())
+  await boss.init()
+  const requested = await boss.tool('link_hire', { name: 'Nova', cli: 'agy', department: 'CREATIVE', job: 'Build illustrations for the new room.' })
+  assert.equal(requested.text, 'Hire requested: Nova (1/1)')
+  const inbox = path.join(home, 'studio-inbox')
+  const files = fs.readdirSync(inbox)
+  assert.equal(files.length, 1)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, files[0]), 'utf8')), {
+    action: 'hire', roomId: 'studio-1', bossId: 'boss-1', name: 'Nova', cli: 'agy', department: 'CREATIVE', job: 'Build illustrations for the new room.',
+  })
+
+  fs.writeFileSync(path.join(home, 'office-workers.json'), JSON.stringify([...workers, { id: 'hired-1', name: 'Nova', roomId: 'studio-1', hiredByBoss: true }]))
+  const full = await boss.tool('link_hire', { name: 'Mica', cli: 'codex', job: 'Review the assets' })
+  assert.match(full.text, /Hire limit reached \(1\/1\) — ask the user/)
+  assert.equal(fs.readdirSync(inbox).length, 1)
 })

@@ -29,7 +29,7 @@ import { tmuxControlAction, focusedPaneFrom } from './picker.mjs'
 import { latestRoom, MODES, modeOf } from './room.mjs'
 import { fitCells, strWidth } from './width.mjs'
 import { notifyCrew } from './notify.mjs'
-import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, writeCache, agyAccount } from './accounts.mjs'
+import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, readRemoved, writeCache, agyAccount, agyUsageAccount, parseAgyKeychain, listAllAccounts, nextAccountName, isValidAccountName, accountLaunchCommand, ACCOUNT_CLIS } from './accounts.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
@@ -55,6 +55,19 @@ export function paneState(text, prevHash) {
 }
 
 // One bell per change into "waiting", or from working to idle (finished).
+const RING_MIN_WORK_MS = 30 * 1000
+const RING_COOLDOWN_MS = 3 * 60 * 1000
+// One cooldown file shared by every radar process: true when this radar may notify for the pane now.
+export function claimRing(pane, { file = path.join(os.homedir(), '.ai-link', 'ring-cooldown.json'), now = Date.now() } = {}) {
+  let seen = {}
+  try { seen = JSON.parse(fs.readFileSync(file, 'utf8')) || {} } catch {}
+  if (now - Number(seen[pane] || 0) < RING_COOLDOWN_MS) return false
+  seen[pane] = now
+  for (const k of Object.keys(seen)) if (now - seen[k] > 24 * 3600 * 1000) delete seen[k]
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(seen)) } catch {}
+  return true
+}
+
 export const shouldRing = (prev, next) => (next === 'waiting' && prev !== 'waiting') || (prev === 'working' && next === 'idle')
 
 export function bar(frac, width) {
@@ -93,7 +106,7 @@ const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '')
 export const fit = (s, w) => fitCells(s, w)
 
 // ---------- shell ----------
-const run = (cmd, args, timeout = 4000) => new Promise(r => execFile(cmd, args, { timeout }, (e, out) => r(e ? '' : String(out))))
+const run = (cmd, args, timeout = 4000, opts = {}) => new Promise(r => execFile(cmd, args, { timeout, ...opts }, (e, out) => r(e ? '' : String(out))))
 
 // ---------- state ----------
 const S = {
@@ -115,6 +128,8 @@ const S = {
   accounts: [], // [{ cli, account, limits: [{ name, pct, resetsAt }], at, inTmux }]
   inTmux: new Set(), // "claude:main", "codex:2" ... accounts with an AI running in a tmux pane
   showAllAccounts: false,
+  agySaved: [],
+  acctPicker: null, // null | { mode: 'pick'|'new', index, cli, nameBuf, err }
   top: '', uptime: '',
   flash: '',
   lastCpu: os.cpus(),
@@ -154,7 +169,13 @@ async function scanCrew() {
       S.flash = `${peer?.name || cli} ${state === 'waiting' ? 'needs you' : 'finished'}`
       S.flashAt = Date.now()
       // Mac notification with the mascot; only the full Radar sends them, so extra (passive) sidebars do not repeat it.
-      if (!PASSIVE) notifyCrew({ cli, name: peer?.name || cli, state, title, pane, where })
+      // A screen that merely changed (a clock, a spinner) looks like "working" for a moment: only a turn that ran
+      // RING_MIN_WORK_MS counts as finished, and every radar shares one per-pane cooldown so several radars never repeat it.
+      const worked = prev.state === 'working' ? Date.now() - prev.since : 0
+      // Each AI now sends its own "finished" notification (ai-notify, from its instructions); the radar only rings for "needs you".
+      if (!PASSIVE && state === 'waiting' && claimRing(pane)) {
+        notifyCrew({ cli, name: peer?.name || cli, state, title, pane, where })
+      }
     }
     const since = prev && prev.state === state ? prev.since : Date.now()
     S.states.set(pane, { state, since })
@@ -280,15 +301,39 @@ async function scanTmuxAccounts() {
 }
 function rebuildAccounts() {
   const claude = (S.usage || []).map(u => ({ ...u, account: claudeAccountOf(u.id) }))
-  const known = [...accountHomes('claude').map(h => `claude:${h.account}`), ...accountHomes('codex').map(h => `codex:${h.account}`), `agy:${agyAccount()}`]
-  S.accounts = buildAccounts({ claude, codex: S.codexByAcc || {}, agy: S.agy, inTmux: S.inTmux, known, cache: S.accounts.length ? S.accounts : readCache() })
+  const agyNames = listAllAccounts({ agySaved: S.agySaved }).agy
+  const known = [...accountHomes('claude').map(h => `claude:${h.account}`), ...accountHomes('codex').map(h => `codex:${h.account}`), ...agyNames.map(a => `agy:${a}`)]
+  S.accounts = buildAccounts({ claude, codex: S.codexByAcc || {}, agy: S.agy, inTmux: S.inTmux, known, cache: S.accounts.length ? S.accounts : readCache(), removed: readRemoved() })
 }
+async function refreshAgySaved() {
+  if (WIN) return
+  S.agySaved = parseAgyKeychain(await run('security', ['dump-keychain'], 5000))
+}
+// Email of the agy login that is live right now (keychain gemini/antigravity-unified), '' if unknown.
+async function agyLiveEmail() {
+  for (const acct of ['antigravity-unified', 'antigravity']) {
+    let raw = String((await run('security', ['find-generic-password', '-s', 'gemini', '-a', acct, '-w'], 5000)) || '').trim()
+    if (!raw) continue
+    if (raw.startsWith('go-keyring-base64:')) raw = raw.slice(18)
+    try { const j = JSON.parse(Buffer.from(raw, 'base64').toString('utf8')); if (j.id_token_email) return String(j.id_token_email) } catch {}
+  }
+  return ''
+}
+const readAgyEmails = () => { try { return JSON.parse(fs.readFileSync(path.join(os.homedir(), '.ai-link', 'agy-emails.json'), 'utf8')) || {} } catch { return {} } }
+
 async function sampleAiUsage() {
   S.codexByAcc = Object.fromEntries(accountHomes('codex').map(h => [h.account, readCodexUsage(h.dir)]))
   S.inTmux = await scanTmuxAccounts()
-  const out = await run('agy', ['usage', '--json'], 20000)
+  await refreshAgySaved()
+  const agyEnv = { ...process.env }
+  delete agyEnv.TMUX_PANE
+  delete agyEnv.LINK_PANE
+  delete agyEnv.LINK_NAME
+  const before = agyAccount()
+  const out = await run('agy', ['usage', '--json'], 20000, { env: agyEnv })
   const u = parseAgyUsage(out)
-  if (u) S.agy = { limits: u, at: Date.now(), account: agyAccount() }
+  const account = agyUsageAccount({ before, after: agyAccount(), liveEmail: await agyLiveEmail(), emails: readAgyEmails() })
+  if (u && account) S.agy = { limits: u, at: Date.now(), account }
   rebuildAccounts()
   writeCache(S.accounts)
 }
@@ -467,7 +512,130 @@ const ago = ms => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`
 }
 
+function pickerItemsFor(st) {
+  const byCli = listAllAccounts({ agySaved: st.agySaved || [] })
+  const acctMap = new Map((st.accounts || []).map(a => [`${a.cli}:${a.account}`, a]))
+  const items = []
+  for (const cli of ACCOUNT_CLIS) {
+    const names = byCli[cli] || ['main']
+    for (const account of names) {
+      const a = acctMap.get(`${cli}:${account}`)
+      items.push({ kind: 'account', cli, account, inTmux: Boolean(a?.inTmux), active: cli === 'agy' && account === agyAccount() })
+    }
+    items.push({ kind: 'new', cli, suggested: nextAccountName(names) })
+  }
+  return items
+}
+
+export function renderAccountPickerView(st, cols, rows) {
+  const W = Math.max(16, cols)
+  const H = Math.max(10, rows)
+  const p = st.acctPicker || { mode: 'pick', index: 0, cli: 'claude', nameBuf: '', err: '' }
+  const L = []
+  const buttons = []
+
+  if (p.mode === 'new') {
+    const title = `◎ NEW ${String(p.cli || 'claude').toUpperCase()}`
+    const back = 'back'
+    buttons.push({ row: 0, x0: Math.max(0, W - back.length - 1), x1: W - 1, action: 'acct-back' })
+    L.push(`${C.m}${C.b}${title}${C.r}${' '.repeat(Math.max(1, W - strWidth(title) - back.length))}${C.dim}${back}${C.r}`)
+    L.push('')
+    L.push(` Name: ${C.c}${p.nameBuf || ''}${C.r}█`)
+    if (p.err) L.push(` ${C.red}${p.err}${C.r}`)
+    L.push('')
+    const rowIdx = L.length
+    buttons.push({ row: rowIdx, x0: 1, x1: 6, action: 'acct-create-pane' })
+    buttons.push({ row: rowIdx, x0: 8, x1: 15, action: 'acct-create-win' })
+    buttons.push({ row: rowIdx, x0: 17, x1: 22, action: 'acct-back' })
+    L.push(` ${C.inv}${C.g} pane ${C.r} ${C.inv}${C.c} window ${C.r} ${C.dim} back ${C.r}`)
+    while (L.length < H - 1) L.push('')
+    L.push(`${C.dim}Enter pane · Tab win · Esc${C.r}`)
+    return { text: L.slice(0, H).map(l => fit(l, W)).join('\n'), rowMap: [], buttons }
+  }
+
+  const esc = 'esc'
+  const header = [
+    `${C.m}${C.b}◎ ACCOUNTS${C.r}${' '.repeat(Math.max(1, W - 10 - esc.length))}${C.dim}${esc}${C.r}`,
+    '',
+  ]
+  buttons.push({ row: 0, x0: Math.max(0, W - esc.length - 1), x1: W - 1, action: 'acct-close' })
+
+  const acctMap = new Map((st.accounts || []).map(a => [`${a.cli}:${a.account}`, a]))
+  const tone = f => (f > 0.85 ? C.red : f > 0.6 ? C.y : C.g)
+  const fmtUsage = (limits = []) => {
+    if (!limits.length) return []
+    const fmt = (label, l) => {
+      if (l.off) return `${C.dim}${label} off${C.r}`
+      const pct = Math.round(l.pct || 0)
+      return `${C.dim}${label}${C.r} ${tone(pct / 100)}${pct}%${C.r}`
+    }
+    const groups = [...new Set(limits.map(l => l.group).filter(Boolean))]
+    if (groups.length) {
+      return groups.map(g => {
+        const gl = limits.filter(l => l.group === g)
+        const best = Math.max(...gl.map(x => (x.off ? -1 : (x.pct || 0))))
+        const pick = gl.find(l => !l.off && (l.pct || 0) === best) || gl[0]
+        return fmt(g, pick)
+      })
+    }
+    return limits.slice(0, 2).map(l => fmt(l.name, l))
+  }
+
+  const items = pickerItemsFor(st)
+  const sel = Math.max(0, Math.min(p.index || 0, Math.max(0, items.length - 1)))
+  const bodyLines = []
+  const bodyButtons = []
+  let selRow = 0
+  let lastCli = ''
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]
+    if (it.cli !== lastCli) {
+      bodyLines.push(`${C.dim}─ ${C.r}${C.b}${it.cli.toUpperCase()}${C.r} ${C.dim}${'─'.repeat(Math.max(0, W - it.cli.length - 4))}${C.r}`)
+      lastCli = it.cli
+    }
+    const isSel = i === sel
+    if (isSel) selRow = bodyLines.length
+    if (it.kind === 'new') {
+      bodyButtons.push({ row: bodyLines.length, x0: 0, x1: W - 1, action: 'acct-new', cli: it.cli, suggested: it.suggested })
+      bodyLines.push(`${isSel ? `${C.inv}${C.c} ▶` : `  ${C.c}`} + new ${it.cli}${C.r}`)
+    } else {
+      bodyButtons.push({ row: bodyLines.length, x0: 0, x1: W - 1, action: 'acct-open', cli: it.cli, account: it.account })
+      const dot = it.inTmux ? `${C.g}●` : `${C.dim}○`
+      const badge = it.active ? ` ${C.g}*${C.r}` : ''
+      const left = `${isSel ? `${C.inv}▶` : ' '} ${dot}${C.r} ${C.b}${it.account}${C.r}${badge}`
+      const parts = fmtUsage(acctMap.get(`${it.cli}:${it.account}`)?.limits)
+      const leftW = strWidth(left)
+      let right = ''
+      if (parts.length) {
+        const two = parts.join(' ')
+        if (leftW + 1 + strWidth(two) <= W) right = two
+        else if (leftW + 1 + strWidth(parts[0]) <= W) right = parts[0]
+      }
+      const gap = right ? ' '.repeat(Math.max(1, W - leftW - strWidth(right))) : ''
+      bodyLines.push(`${left}${gap}${right}`)
+    }
+  }
+
+  const view = Math.max(1, H - header.length - 1)
+  const maxOff = Math.max(0, bodyLines.length - view)
+  let off = Math.min(Math.max(0, p.scroll || 0), maxOff)
+  if (selRow < off) off = selRow === 1 ? 0 : selRow
+  if (selRow >= off + view) off = selRow - view + 1
+  off = Math.min(Math.max(0, off), maxOff)
+  if (st.acctPicker) st.acctPicker.scroll = off
+
+  const vis = bodyLines.slice(off, off + view)
+  while (vis.length < view) vis.push('')
+  for (const b of bodyButtons) {
+    if (b.row >= off && b.row < off + view) buttons.push({ ...b, row: header.length + (b.row - off) })
+  }
+  const more = maxOff ? ` ${C.r}${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}` : ''
+  const out = [...header, ...vis, `${C.dim}↑↓ · Enter pane · w win · esc${more}${C.r}`]
+  return { text: out.slice(0, H).map(l => fit(l, W)).join('\n'), rowMap: [], buttons }
+}
+
 export function render(st, cols, rows, now = Date.now()) {
+  if (st.acctPicker) return renderAccountPickerView(st, cols, rows)
   const W = Math.max(16, cols)
   const BW = Math.max(4, W - 13)
   const L = []
@@ -495,11 +663,15 @@ export function render(st, cols, rows, now = Date.now()) {
   const waiting = st.crew.filter(c => c.state === 'waiting').length
   head(`CREW ${st.crew.length}${waiting ? ` · ${waiting}!` : ''}`)
   if (!st.crew.length) L.push(`${C.dim} no AI panes in tmux${C.r}`)
+  // One line per member: "● claude-67      work 6s  %67" (name left, state + time + pane right).
+  const short = { waiting: `${C.red}${C.b}NEEDS YOU`, working: `${C.y}work`, idle: `${C.dim}idle` }
   for (const c of st.crew) {
     rowMap[L.length] = c.pane
-    L.push(` ${dot[c.state]}${C.r} ${C.b}${c.name}${C.r}`)
-    rowMap[L.length] = c.pane
-    L.push(`   ${label[c.state]}${C.r} ${C.dim}${ago(now - c.since)} · ${c.pane}${C.r}`)
+    const right = `${short[c.state] || label[c.state]}${C.r} ${C.dim}${ago(now - c.since)} ${c.pane}${C.r}`
+    const rightW = strWidth(right.replace(/\x1b\[[0-9;]*m/g, ''))
+    const nameW = Math.max(4, W - rightW - 5)
+    const name = strWidth(c.name) > nameW ? `${c.name.slice(0, nameW - 1)}…` : c.name
+    L.push(` ${dot[c.state]}${C.r} ${C.b}${name}${C.r}${' '.repeat(Math.max(1, W - 3 - strWidth(name) - rightW))}${right}`)
   }
   L.push('')
 
@@ -539,6 +711,8 @@ export function render(st, cols, rows, now = Date.now()) {
       L.push(`${C.c}${text}${C.r}`)
     }
   }
+  buttons.push({ row: L.length, x0: 0, x1: W - 1, action: 'open-account-picker' })
+  L.push(`${C.c} + account / pick${C.r}`)
   L.push('')
 
   head('TASKS')
@@ -631,7 +805,7 @@ export function render(st, cols, rows, now = Date.now()) {
   rowMap.forEach((p, i) => { if (p && i >= off && i < off + view) shiftedRows[i - off] = p })
   const shiftedButtons = buttons.filter(b => b.row >= off && b.row < off + view).map(b => ({ ...b, row: b.row - off }))
   const more = maxOff ? ` ${C.r}${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}` : ''
-  body.push(`${C.dim}y ok · n new · m room · r relay${more}${C.r}`)
+  body.push(`${C.dim}y ok · n acct · m room · r relay${more}${C.r}`)
   return { text: body.map(l => fit(l, W)).join('\n'), rowMap: shiftedRows, buttons: shiftedButtons }
 }
 
@@ -698,6 +872,43 @@ async function main() {
   setInterval(() => tick(n++), TICK_MS)
   out.on('resize', draw)
 
+  const launchAcctInTmux = async (cli, account, kind = 'pane') => {
+    const cmd = accountLaunchCommand(cli, account)
+    if (!cmd) return
+    const fp = focusedPaneFrom(await run('tmux', ['list-panes', ...(S.self ? ['-t', S.self] : []), '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self) || S.self
+    const dir = (await run('tmux', ['display-message', '-p', ...(fp ? ['-t', fp] : []), '#{pane_current_path}'])).trim() || os.homedir()
+    if (kind === 'win') {
+      await run('tmux', ['new-window', '-c', dir, cmd])
+    } else {
+      await run('tmux', ['split-window', ...(fp ? ['-t', fp] : []), '-c', dir, cmd])
+    }
+    S.acctPicker = null
+    S.flash = `opened ${cli}·${account}`
+    S.flashAt = Date.now()
+    draw()
+  }
+
+  const createAndOpenAcct = async (kind = 'pane') => {
+    const p = S.acctPicker
+    if (!p) return
+    const name = String(p.nameBuf || '').trim()
+    if (!isValidAccountName(name) || name === 'main') {
+      p.err = 'Invalid name (a-z 0-9 - _)'
+      draw()
+      return
+    }
+    const res = await new Promise(resolve => execFile('ai-account', ['new', p.cli, name, '--no-launch'], { timeout: 10000 }, err => resolve(!err)))
+    if (!res) {
+      p.err = 'Failed to create account'
+      draw()
+      return
+    }
+    await refreshAgySaved()
+    rebuildAccounts()
+    writeCache(S.accounts)
+    await launchAcctInTmux(p.cli, name, kind)
+  }
+
   process.stdin.setRawMode(true)
   process.stdin.resume()
   process.stdin.on('data', async buf => {
@@ -705,6 +916,45 @@ async function main() {
     const s = buf.toString()
     const m = s.match(/\x1b\[<(\d+);(\d+);(\d+)M/)
     const scrollBy = d => { S.scroll = Math.min(S.scrollMax || 0, Math.max(0, (S.scroll || 0) + d)); draw() }
+    if (S.acctPicker) {
+      const p = S.acctPicker
+      const items = pickerItemsFor(S)
+      if (m) {
+        if (m[1] === '64' && p.mode === 'pick') { p.index = Math.max(0, p.index - 1); draw(); return }
+        if (m[1] === '65' && p.mode === 'pick') { p.index = Math.min(items.length - 1, p.index + 1); draw(); return }
+        if (m[1] !== '0') return
+        const col = Number(m[2]) - 1, row = Number(m[3]) - 1
+        const btn = (S.buttons || []).find(b => b.row === row && col >= b.x0 && col <= b.x1)
+        if (!btn) return
+        if (btn.action === 'acct-close') { S.acctPicker = null; draw(); return }
+        if (btn.action === 'acct-back') { p.mode = 'pick'; p.err = ''; draw(); return }
+        if (btn.action === 'acct-create-pane') { await createAndOpenAcct('pane'); return }
+        if (btn.action === 'acct-create-win') { await createAndOpenAcct('win'); return }
+        if (btn.action === 'acct-new') { p.mode = 'new'; p.cli = btn.cli; p.nameBuf = btn.suggested || '2'; p.err = ''; draw(); return }
+        if (btn.action === 'acct-open') { await launchAcctInTmux(btn.cli, btn.account, 'pane'); return }
+        return
+      }
+      if (p.mode === 'new') {
+        if (s === '\x1b' || s === '\x03') { p.mode = 'pick'; p.err = ''; draw(); return }
+        if (s === '\x7f' || s === '\b') { p.nameBuf = p.nameBuf.slice(0, -1); p.err = ''; draw(); return }
+        if (s === '\r' || s === '\n') { await createAndOpenAcct('pane'); return }
+        if (s === '\t') { await createAndOpenAcct('win'); return }
+        if (/^[A-Za-z0-9_-]$/.test(s) && p.nameBuf.length < 24) { p.nameBuf += s; p.err = ''; draw() }
+        return
+      }
+      if (s === '\x1b' || s === 'q' || s === '\x03') { S.acctPicker = null; draw(); return }
+      if (s === '\x1b[A' || s === 'k') { p.index = (p.index - 1 + items.length) % items.length; draw(); return }
+      if (s === '\x1b[B' || s === 'j') { p.index = (p.index + 1) % items.length; draw(); return }
+      const cur = items[p.index]
+      if (!cur) return
+      if (s === '\r' || s === '\n') {
+        if (cur.kind === 'new') { p.mode = 'new'; p.cli = cur.cli; p.nameBuf = cur.suggested || '2'; p.err = ''; draw() }
+        else await launchAcctInTmux(cur.cli, cur.account, 'pane')
+        return
+      }
+      if (s === 'w' && cur.kind === 'account') { await launchAcctInTmux(cur.cli, cur.account, 'win'); return }
+      return
+    }
     if (m && (m[1] === '64' || m[1] === '65')) return scrollBy(m[1] === '64' ? -3 : 3)
     if (s === 'k' || s === '\x1b[A') return scrollBy(-1)
     if (s === 'j' || s === '\x1b[B') return scrollBy(1)
@@ -715,6 +965,7 @@ async function main() {
       const col = Number(m[2]) - 1, row = Number(m[3]) - 1
       const btn = (S.buttons || []).find(b => b.row === row && col >= b.x0 && col <= b.x1)
       if (btn?.action === 'toggle-accounts') { S.showAllAccounts = !S.showAllAccounts; draw(); return }
+      if (btn?.action === 'open-account-picker') { await refreshAgySaved(); S.acctPicker = { mode: 'pick', index: 0, cli: 'claude', nameBuf: '', err: '' }; draw(); return }
       if (btn) {
         await control(btn.action)
         draw()
@@ -739,11 +990,15 @@ async function main() {
       S.flashAt = Date.now()
     }
     if (s === 'n') {
-      await run('tmux', ['new-window', '-c', os.homedir(), 'LINK_CLI=claude claude'])
-      S.flash = 'new Claude window'
-      S.flashAt = Date.now()
+      await refreshAgySaved()
+      S.acctPicker = { mode: 'pick', index: 0, cli: 'claude', nameBuf: '', err: '' }
+      draw()
+      return
     }
     if (s === 'm') {
+      // A room pane already open (it starts with the sidebar): go to it instead of opening another.
+      const roomPane = (await run('tmux', ['list-panes', ...(S.self ? ['-t', S.self] : []), '-F', '#{pane_id} #{pane_title} #{pane_start_command}'])).split('\n').find(l => /room\.mjs| room$/.test(l))
+      if (roomPane) { await run('tmux', ['select-pane', '-t', roomPane.split(' ')[0]]); S.flash = 'room'; S.flashAt = Date.now(); draw(); return }
       // The room opens as the bottom half of the sidebar, where the focus timer used to be.
       const fp = focusedPaneFrom(await run('tmux', ['list-panes', ...(S.self ? ['-t', S.self] : []), '-F', '#{pane_id}\t#{pane_active}\t#{pane_last}']), S.self) || S.self
       const dir = (await run('tmux', ['display-message', '-p', ...(fp ? ['-t', fp] : []), '#{pane_current_path}'])).trim() || os.homedir()

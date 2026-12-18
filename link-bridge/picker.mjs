@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { winFocus } from './proc.mjs'
 import { detectModel, shortModel } from './model.mjs'
 import { readHosts } from './hosts.mjs'
+import { readCache } from './accounts.mjs'
 
 const DEFAULT_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 const FRESH_MS = 60_000
@@ -1253,9 +1254,42 @@ function buildTopLeftToolbar(buttons, row, maxCols, bg = ANSI.bgBar) {
   return { text, plainLen, buttonMap }
 }
 
-function renderThreeTables({ groups = [], selectedIndex = 0, width = 120, height = 36, status = '', now = Date.now() } = {}) {
+// ---------- Usage panel (multi-account limits) ----------
+export function renderUsage(accounts = [], width = 32) {
+  const W = Math.max(20, width)
+  const R = '\x1b[0m', D = '\x1b[2m', B = '\x1b[1m'
+  const tone = f => (f > 0.85 ? '\x1b[31m' : f > 0.6 ? '\x1b[33m' : '\x1b[32m')
+  const mini = Math.max(3, Math.min(8, Math.floor((W - 13) / 2) - 9))
+  const barOf = (f, n) => { const k = Math.round(f * n); return '▓'.repeat(k) + '░'.repeat(n - k) }
+  const part = l => {
+    if (l.off) return `${l.name} ${D}off${R}`
+    if (l.pct >= 100) return `${l.name} \x1b[31m${B}full${R}`
+    const f = Math.min(1, Math.max(0, (l.pct || 0) / 100))
+    return `${l.name} ${tone(f)}${barOf(f, mini)}${R}${`${Math.round(l.pct || 0)}%`.padStart(4)}`
+  }
+  const out = []
+  for (const a of accounts || []) {
+    const label = a.account === 'main' ? a.cli : `${a.cli}·${a.account}`
+    const dot = a.inTmux ? '\x1b[32m●\x1b[0m' : `${D}○${R}`
+    const limits = a.limits || []
+    const groups = [...new Set(limits.map(l => l.group).filter(Boolean))]
+    if (!limits.length) { out.push(` ${dot} ${B}${label.padEnd(9)}${R}${D}no usage yet${R}`); continue }
+    if (groups.length) {
+      out.push(` ${dot} ${B}${label}${R}`)
+      for (const g of groups) out.push(`   ${g.padEnd(4)} ${limits.filter(l => l.group === g).slice(0, 2).map(part).join(' ')}`)
+    } else {
+      out.push(` ${dot} ${B}${label.padEnd(9)}${R}${limits.slice(0, 2).map(part).join(' ')}`)
+    }
+  }
+  return out
+}
+
+function renderThreeTables({ groups = [], selectedIndex = 0, width = 120, height = 36, status = '', now = Date.now(), accounts = [] } = {}) {
   const cols = Math.max(78, width)
   const rows = Math.max(12, height)
+  const usageAll = renderUsage(accounts, cols)
+  const usageLines = usageAll.length ? usageAll.slice(0, Math.max(0, Math.min(usageAll.length, rows - 22))) : []
+  const usageRows = usageLines.length ? usageLines.length : 0
 
   // Map each item in groups to its flat index (preserving buildSessionGroups flat order).
   const byCli = new Map()
@@ -1281,7 +1315,7 @@ function renderThreeTables({ groups = [], selectedIndex = 0, width = 120, height
   const gap = 1
   const tableW = Math.floor((cols - gap * 2) / 3)
   const innerW = Math.max(20, tableW - 2) // inside │ ... │
-  const bodyRows = Math.max(3, rows - 10 - tmuxChromeRows)
+  const bodyRows = Math.max(3, rows - 10 - tmuxChromeRows - usageRows)
 
   // Top bar (row 1): sleek dark strip with clickable pill controls on top-left & title/counts on right
   const summaryRight = `AI-LINK SESSION PICKER  ● ${liveCount} live · ↺ ${pastCount} past `
@@ -1462,15 +1496,15 @@ function renderThreeTables({ groups = [], selectedIndex = 0, width = 120, height
   const helpLine = `${ANSI.bgBar}${ANSI.gray}${padRight(helpText, cols)}${ANSI.reset}`
 
   const screen = renderPositionedScreen(
-    [...topLines, ...stitched, ...tmuxLines, `${ANSI.subtle}${'─'.repeat(cols)}${ANSI.reset}`, statusLine, helpLine],
+    [...topLines, ...stitched, ...tmuxLines, ...usageLines, `${ANSI.subtle}${'─'.repeat(cols)}${ANSI.reset}`, statusLine, helpLine],
     rows,
   )
   return { screen, rowMap, hitMap, buttonMap, layout: 'tables', columns: allColumns }
 }
 
-export function renderSidebar({ groups = [], selectedIndex = 0, width = 32, height = 24, status = '', mode = 'standalone', now = Date.now() } = {}) {
+export function renderSidebar({ groups = [], selectedIndex = 0, width = 32, height = 24, status = '', mode = 'standalone', now = Date.now(), accounts = [] } = {}) {
   if (mode !== 'tmux' && width >= 78) {
-    return renderThreeTables({ groups, selectedIndex, width, height, status, now })
+    return renderThreeTables({ groups, selectedIndex, width, height, status, now, accounts })
   }
   const cols = Math.max(20, width)
   const rows = Math.max(10, height)
@@ -1560,7 +1594,9 @@ export function renderSidebar({ groups = [], selectedIndex = 0, width = 32, heig
   }
 
   // Reserve header rows + 3 footer rows (divider, status, help). Scroll body around selected item.
-  const maxBody = Math.max(4, rows - headerLines.length - 3)
+  const usageAllS = renderUsage(accounts, cols)
+  const usageS = usageAllS.slice(0, Math.max(0, Math.min(usageAllS.length, rows - headerLines.length - 3 - 6)))
+  const maxBody = Math.max(4, rows - headerLines.length - 3 - usageS.length)
   let scrollTop = 0
   if (bodyLines.length > maxBody) {
     scrollTop = Math.max(0, Math.min(selectedLineIdx - Math.floor(maxBody / 2), bodyLines.length - maxBody))
@@ -1582,7 +1618,7 @@ export function renderSidebar({ groups = [], selectedIndex = 0, width = 32, heig
   const helpLine = `${ANSI.bgBar}${ANSI.gray}${padRight(` ${clip('s:+H v:+V [/]:sz a/c/x q', cols - 2)}`, cols)}${ANSI.reset}`
 
   const screen = renderPositionedScreen(
-    [...headerLines, ...renderedBody, `${ANSI.subtle}${'─'.repeat(cols)}${ANSI.reset}`, statusLine, helpLine],
+    [...headerLines, ...renderedBody, ...usageS, `${ANSI.subtle}${'─'.repeat(cols)}${ANSI.reset}`, statusLine, helpLine],
     rows,
   )
   return { screen, rowMap, buttonMap: narrowBar.buttonMap }
@@ -1716,6 +1752,7 @@ async function main() {
       height: rows,
       status: shownStatus,
       mode: tmuxSidebar ? 'tmux' : 'standalone',
+      accounts: state.accounts || [],
     })
     rowMap = rendered.rowMap
     hitMap = rendered.hitMap || []
@@ -1792,6 +1829,7 @@ async function main() {
       } else {
         selectedIndex = Math.min(selectedIndex, Math.max(0, state.flat.length - 1))
       }
+      state.accounts = readCache()
       await observeFocus()
       draw()
     } finally {

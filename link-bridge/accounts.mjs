@@ -47,7 +47,7 @@ export function claudeAccountOf(id, homes = accountHomes('claude')) {
 export const shortLimit = n => ({ five_hour: '5h', seven_day: 'wk', week: 'wk', spend_limit: '$', month: 'mo', day: 'dy', '5h': '5h' }[n] || String(n).slice(0, 3))
 
 // Build the account list. Pure: callers pass what they read; cache = previous list (to keep accounts not seen now).
-export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = new Set(), known = [], cache = [], now = Date.now() }) {
+export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = new Set(), known = [], cache = [], removed = new Set(), now = Date.now() }) {
   const byKey = new Map(cache.map(a => [`${a.cli}:${a.account}`, { ...a, live: false }]))
   const put = (cli, account, limits, at) => {
     if (!limits.length) return
@@ -69,10 +69,17 @@ export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = ne
   }
   for (const k of [...inTmux, ...known]) if (!byKey.has(k)) { const i = k.indexOf(':'); const cli = i >= 0 ? k.slice(0, i) : k, account = i >= 0 ? k.slice(i + 1) : ''; byKey.set(k, { cli, account, limits: [], at: 0 }) }
   const order = { claude: 0, codex: 1, agy: 2 }
+  // Accounts removed from HR stay gone, even though the cache and old snapshots still name them,
+  // unless a session is running on one right now.
+  for (const k of removed) if (!inTmux.has(k)) byKey.delete(k)
   return [...byKey.values()]
     .map(a => ({ ...a, inTmux: inTmux.has(`${a.cli}:${a.account}`) }))
     .sort((a, z) => (order[a.cli] ?? 9) - (order[z.cli] ?? 9) || (a.account === 'main' ? -1 : z.account === 'main' ? 1 : a.account.localeCompare(z.account)))
 }
+
+// "cli:account" keys removed from the HR room (written by the Mac app; ~/.ai-link/removed-accounts.json).
+export const REMOVED = path.join(HOME, '.ai-link', 'removed-accounts.json')
+export function readRemoved(file = REMOVED) { try { const a = JSON.parse(fs.readFileSync(file, 'utf8')); return new Set(Array.isArray(a) ? a.map(String) : []) } catch { return new Set() } }
 
 export function readCache(file = CACHE) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] } }
 export function writeCache(list, file = CACHE) {
@@ -84,4 +91,66 @@ export function writeCache(list, file = CACHE) {
   } catch {}
 }
 
+// Which account an `agy usage` answer belongs to. The `current` file can change mid-call (another
+// window running `agy 3` swaps logins), so: the account must be the same before and after the call,
+// and when the live login's email is known it wins (matched against agy-emails.json). null = unsure, drop it.
+export function agyUsageAccount({ before, after, liveEmail = '', emails = {} }) {
+  if (!before || before !== after) return null
+  const live = String(liveEmail || '').toLowerCase()
+  if (!live) return before
+  const saved = String(emails[before] || '').toLowerCase()
+  if (!saved || saved === live) return before
+  const owner = Object.entries(emails).find(([, e]) => String(e || '').toLowerCase() === live)
+  return owner ? owner[0] : null
+}
+
 export const agyAccount = (root = ACCOUNTS_ROOT) => { try { return fs.readFileSync(path.join(root, 'agy', 'current'), 'utf8').trim() || 'main' } catch { return 'main' } }
+
+export const ACCOUNT_CLIS = ['claude', 'codex', 'agy']
+export const isValidAccountName = name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(name)
+
+export function parseAgyKeychain(dumpText) {
+  const out = new Set()
+  for (const rec of String(dumpText || '').split(/^keychain:/m)) {
+    if (!/"svce"<blob>="ai-account\.agy"/.test(rec)) continue
+    const m = rec.match(/"acct"<blob>="([^"]+)"/)
+    if (m && isValidAccountName(m[1])) out.add(m[1])
+  }
+  return [...out].sort()
+}
+
+export function nextAccountName(existing = []) {
+  const used = new Set((existing || []).map(String))
+  let n = 2
+  while (used.has(String(n))) n++
+  return String(n)
+}
+
+export function accountCliArg(account) {
+  if (!account || account === 'main') return ''
+  if (/^\d{1,2}$/.test(account) && account !== '1') return account
+  return '@' + account
+}
+
+export function accountLaunchCommand(cli, account = 'main') {
+  if (!ACCOUNT_CLIS.includes(cli)) return ''
+  if (account !== 'main' && !isValidAccountName(account)) return ''
+  const arg = accountCliArg(account)
+  const unset = cli === 'claude'
+    ? 'unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_ENTRYPOINT; '
+    : ''
+  const extra = cli === 'codex' ? ' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""' : ''
+  return `zsh -ic '${unset}LINK_CLI=${cli} ${cli}${arg ? ` ${arg}` : ''}${extra}'`
+}
+
+export function listAllAccounts({ root = ACCOUNTS_ROOT, home = HOME, agySaved = [] } = {}) {
+  const sortAccounts = list => {
+    const uniq = [...new Set(list.filter(Boolean))]
+    const rest = uniq.filter(a => a !== 'main').sort()
+    return ['main', ...rest]
+  }
+  const claude = sortAccounts(accountHomes('claude', root, home).map(h => h.account))
+  const codex = sortAccounts(accountHomes('codex', root, home).map(h => h.account))
+  const agy = sortAccounts([...(agySaved || []), agyAccount(root)].filter(a => a === 'main' || isValidAccountName(a)))
+  return { claude, codex, agy }
+}
