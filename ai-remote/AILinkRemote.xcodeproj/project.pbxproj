@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA0000E10000000000000001 /* SoundFX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* SoundFX.swift */; };
+		AA0000E20000000000000001 /* Sounds in Resources */ = {isa = PBXBuildFile; fileRef = BB0000E20000000000000001 /* Sounds */; };
 		AA0000010000000000000001 /* AILinkRemoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* AILinkRemoteApp.swift */; };
 		AA0000020000000000000001 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* Models.swift */; };
 		AA0000030000000000000001 /* AILinkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* AILinkClient.swift */; };
@@ -30,6 +32,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BB0000E10000000000000001 /* SoundFX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFX.swift; sourceTree = "<group>"; };
+		BB0000E20000000000000001 /* Sounds */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Sounds; sourceTree = "<group>"; };
 		BB0000010000000000000001 /* AILinkRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILinkRemoteApp.swift; sourceTree = "<group>"; };
 		BB0000020000000000000001 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		BB0000030000000000000001 /* AILinkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILinkClient.swift; sourceTree = "<group>"; };
@@ -81,6 +85,8 @@
 				BB0000030000000000000001 /* AILinkClient.swift */,
 				BB0000040000000000000001 /* ContentView.swift */,
 				BB0000080000000000000001 /* PixelTheme.swift */,
+				BB0000E10000000000000001 /* SoundFX.swift */,
+				BB0000E20000000000000001 /* Sounds */,
 				BB0000090000000000000001 /* PixelSprites.swift */,
 				BB0000F90000000000000001 /* Iso.swift */,
 				BB0000100000000000000001 /* BuildingHomeView.swift */,
@@ -168,6 +174,7 @@
 				AA0000040000000000000001 /* ContentView.swift in Sources */,
 				AA0000060000000000000001 /* ANSIText.swift in Sources */,
 				AA0000070000000000000001 /* PixelTheme.swift in Sources */,
+				AA0000E10000000000000001 /* SoundFX.swift in Sources */,
 				AA0000080000000000000001 /* PixelSprites.swift in Sources */,
 				AA0000F90000000000000001 /* Iso.swift in Sources */,
 				AA0000090000000000000001 /* BuildingHomeView.swift in Sources */,
@@ -192,6 +199,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000050000000000000001 /* Assets.xcassets in Resources */,
+				AA0000E20000000000000001 /* Sounds in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -84,6 +84,7 @@ function officeBrief(request, picked = []) {
     `Team rules: maxWorkers=${Number(team.maxWorkers) || 3}; maxParallel=${Number(team.maxParallel) || 3}; mayHire=${team.allowHire !== false}.`,
     `Picked workers already open in tmux (assign by link name):\n${pickedText}`,
     '',
+    'First load the ai-link-boss skill (Skill tool / skills folder) and follow it: your team only, hire within the limit, call link_usage before assigning and skip any AI above 90%.',
     'You are the project lead. Call link_host on:true first. Break the goal into clear tasks, delegate work, review every report yourself, and only then mark the project done.',
     `To hire a worker: node ${path.join(path.dirname(new URL(import.meta.url).pathname), 'office.mjs')} hire ${request.pid} <cli> <account> <name> <dept> [role]`,
     `Add a task: node ${path.join(path.dirname(new URL(import.meta.url).pathname), 'office.mjs')} task ${request.pid} add "<title>" <dept>`,

@@ -4,6 +4,7 @@ struct SettingsSheet: View {
     @ObservedObject var client: AILinkClient
     @Environment(\.dismiss) private var dismiss
     @AppStorage("notifyOn") private var notifyOn = true
+    @AppStorage("sfxOn") private var sfxOn = true
     @State private var showTeamSheet = false
 
     var body: some View {
@@ -89,6 +90,15 @@ struct SettingsSheet: View {
                                     .font(PixelTheme.mono(9, weight: .regular))
                                     .foregroundStyle(PixelTheme.textMuted)
                             }
+                        }
+                        .tint(PixelTheme.mint)
+                    }
+
+                    PixelCard(borderColor: PixelTheme.border, padding: 12) {
+                        Toggle(isOn: $sfxOn) {
+                            Text("SOUND EFFECTS")
+                                .font(PixelTheme.mono(10, weight: .bold))
+                                .foregroundStyle(PixelTheme.textPrimary)
                         }
                         .tint(PixelTheme.mint)
                     }

@@ -399,7 +399,7 @@ private struct StudioFloorCanvas: View {
             if reduceMotion {
                 floorContent(time: 0)
             } else {
-                TimelineView(.periodic(from: .now, by: 0.14)) { ctx in
+                LiveTimeline(by: 0.14) { ctx in
                     floorContent(time: ctx.date.timeIntervalSinceReferenceDate)
                 }
             }
@@ -931,6 +931,7 @@ struct SessionSheet: View {
     @State private var chatTotal = 0
     @State private var loadingEarlier = false
     @State private var inputText = ""
+    @State private var sending = false
     @State private var renaming = false
     @State private var renameText = ""
     @State private var showSendFile = false
@@ -1063,9 +1064,13 @@ struct SessionSheet: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            // Bottom marker: while it is on screen we follow new output;
+                            // once you scroll up it leaves the screen and following stops.
                             Color.clear
                                 .frame(height: 1)
                                 .id("bottom")
+                                .onAppear { follow = true }
+                                .onDisappear { follow = false }
                         }
                         .padding(10)
                         .textSelection(.enabled)
@@ -1074,7 +1079,6 @@ struct SessionSheet: View {
                     #if os(iOS)
                     .scrollDismissesKeyboard(.interactively)
                     #endif
-                    .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in follow = false })
                     .overlay(alignment: .bottomTrailing) {
                         if !follow {
                             PixelButton("LATEST", tone: .accent(PixelTheme.sky)) {
@@ -1095,9 +1099,13 @@ struct SessionSheet: View {
 
                 Rectangle().fill(PixelTheme.border).frame(height: 2)
 
-                // Quick nudge controls
+                // Quick nudge & command controls
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        commandChip("/compact")
+                        commandChip("/clear")
+                        commandChip("/model")
+                        commandChip("/cost")
                         nudgeChip("ENTER") { await client.nudge(id: peer.id, action: "enter"); await refreshCurrent() }
                         nudgeChip("YES (Y)") { await client.nudge(id: peer.id, action: "yes"); await refreshCurrent() }
                         nudgeChip("↑") { await client.nudge(id: peer.id, action: "up"); await refreshCurrent() }
@@ -1174,14 +1182,16 @@ struct SessionSheet: View {
                     }
                     #endif
 
-                    PixelButton("SEND", icon: .play, tone: .accent(PixelTheme.mint), isDisabled: inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    if sending {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(PixelTheme.mint)
+                    }
+
+                    PixelButton("SEND", icon: .play, tone: .accent(PixelTheme.mint), isDisabled: inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending) {
                         let text = inputText
                         inputText = ""
-                        Task {
-                            await client.sendPrompt(to: peer.id, text: text, kind: "raw")
-                            try? await Task.sleep(nanoseconds: 300_000_000)
-                            await refreshCurrent()
-                        }
+                        sendSessionText(text)
                     }
                 }
                 .padding(10)
@@ -1232,6 +1242,30 @@ struct SessionSheet: View {
     private func nudgeChip(_ title: String, action: @escaping () async -> Void) -> some View {
         PixelButton(title, tone: .neutral) {
             Task { await action() }
+        }
+    }
+
+    private func commandChip(_ command: String) -> some View {
+        PixelButton(command, tone: .neutral, isDisabled: sending) {
+            sendSessionText(command)
+        }
+    }
+
+    private func sendSessionText(_ rawText: String) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending else { return }
+        let isPaneCommand = text.hasPrefix("/") || text.hasPrefix("!")
+        if isPaneCommand {
+            mode = "terminal"
+            follow = true
+        }
+        sending = true
+        SoundFX.play(.hop)
+        Task {
+            await client.sendPrompt(to: peer.id, text: text, kind: "raw")
+            try? await Task.sleep(nanoseconds: isPaneCommand ? 550_000_000 : 300_000_000)
+            await refreshCurrent()
+            sending = false
         }
     }
 
@@ -1300,11 +1334,7 @@ struct SessionSheet: View {
     }
 
     private func sendModelCommand(_ cmd: String) {
-        Task {
-            await client.sendPrompt(to: peer.id, text: cmd, kind: "raw")
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            await refreshCurrent()
-        }
+        sendSessionText(cmd)
     }
 }
 

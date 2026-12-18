@@ -388,7 +388,7 @@ struct IsoStage<Overlay: View>: View {
                 let iso = Iso.fit(floor: r, in: geo.size, wallHeight: wallHeight, margin: 10)
                 ZStack(alignment: .topLeading) {
                     if animated {
-                        TimelineView(.periodic(from: .now, by: 0.3)) { tl in
+                        LiveTimeline(by: 0.3) { tl in
                             canvas(iso: iso, r: r, t: tl.date.timeIntervalSinceReferenceDate)
                         }
                     } else {
@@ -412,3 +412,35 @@ struct IsoStage<Overlay: View>: View {
         .allowsHitTesting(false)
     }
 }
+
+
+/// Drop-in for `TimelineView(.periodic(from: .now, by: x))` that is cheaper on the phone:
+/// never faster than 5 fps, 3x slower in Low Power Mode, and stopped when the app is not active.
+struct LiveTimeline<Content: View>: View {
+    let interval: TimeInterval
+    let content: (LiveTick) -> Content
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    init(by interval: TimeInterval, @ViewBuilder content: @escaping (LiveTick) -> Content) {
+        self.interval = interval
+        self.content = content
+    }
+
+    var body: some View {
+        Group {
+            if scenePhase != .active {
+                content(LiveTick(date: Date()))
+            } else {
+                TimelineView(.periodic(from: .now, by: max(0.2, interval) * (lowPower ? 3 : 1))) { ctx in
+                    content(LiveTick(date: ctx.date))
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+}
+
+struct LiveTick { let date: Date }

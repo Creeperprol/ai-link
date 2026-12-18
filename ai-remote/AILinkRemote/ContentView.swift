@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var client = AILinkClient()
     @State private var path: [BuildingPlace] = []
     @State private var showSettings = false
@@ -38,6 +39,10 @@ struct ContentView: View {
             applyLaunchRouteIfNeeded()
         }
         .onDisappear { client.stopPolling() }
+        // Save battery/CPU: stop polling while the app is in the background.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { client.startPolling() } else if phase == .background { client.stopPolling() }
+        }
     }
 
     private func applyLaunchRouteIfNeeded() {

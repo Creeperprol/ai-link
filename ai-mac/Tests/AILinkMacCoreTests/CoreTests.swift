@@ -1091,6 +1091,7 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(promptLimited.contains("Only work with your floor"))
         XCTAssertTrue(promptLimited.contains("link_hire"))
         XCTAssertTrue(promptLimited.contains("you may hire 2 more; limit 3"))
+        XCTAssertTrue(promptLimited.contains("Load the ai-link-boss skill. Call link_usage before assigning."))
         XCTAssertLessThanOrEqual(promptLimited.count, 899)
 
         let promptZero = Parsers.workerSystemPrompt(
@@ -1172,5 +1173,151 @@ final class CoreTests: XCTestCase {
 
         m.setHireLimit(roomId: "r1", limit: 15)
         XCTAssertEqual(m.officeRooms.first(where: { $0.id == "r1" })?.hireLimit, 8)
+    }
+
+    @MainActor
+    func testStandaloneWorkerModelArgsChoicesAndInsideAppPrompt() throws {
+        // Claude, Codex (fresh & resume), Agy model flags + invalid model rejection
+        let claudeArgs = LinkMonitor.standaloneWorkerArguments(
+            cli: "claude", prompt: "hi", workingDir: "/tmp", sessionId: nil, systemPrompt: "", model: "sonnet"
+        )
+        XCTAssertEqual(claudeArgs.suffix(2), ["--model", "sonnet"])
+
+        let codexFresh = LinkMonitor.standaloneWorkerArguments(
+            cli: "codex", prompt: "hi", workingDir: "/tmp", sessionId: nil, systemPrompt: "", model: "gpt-6-luna"
+        )
+        XCTAssertEqual(codexFresh, ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--json", "-C", "/tmp", "-m", "gpt-6-luna", "hi"])
+
+        let codexResume = LinkMonitor.standaloneWorkerArguments(
+            cli: "codex", prompt: "next", workingDir: "/tmp", sessionId: "sess-9", systemPrompt: "", model: "gpt-5.6-terra"
+        )
+        XCTAssertEqual(codexResume, ["codex", "exec", "resume", "sess-9", "--dangerously-bypass-approvals-and-sandbox", "--json", "-m", "gpt-5.6-terra", "next"])
+
+        let agyArgs = LinkMonitor.standaloneWorkerArguments(
+            cli: "agy", prompt: "hi", workingDir: "/tmp", sessionId: "s1", systemPrompt: "", model: "gemini-4-hydrogen-high"
+        )
+        XCTAssertTrue(agyArgs.contains("--model"))
+        XCTAssertTrue(agyArgs.contains("gemini-4-hydrogen-high"))
+
+        let invalidModel = LinkMonitor.standaloneWorkerArguments(
+            cli: "claude", prompt: "hi", workingDir: "/tmp", sessionId: nil, systemPrompt: "", model: "bad model;rm"
+        )
+        XCTAssertFalse(invalidModel.contains("--model"))
+
+        // OfficeWorker.model backward-compatible decode + setWorkerModel + modelChoices
+        let oldData = Data(#"{"id":"w1","name":"Pip","cli":"claude","workingDir":"/tmp"}"#.utf8)
+        let oldWorker = try JSONDecoder().decode(OfficeWorker.self, from: oldData)
+        XCTAssertNil(oldWorker.model)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("model-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var w1 = OfficeWorker(id: "w1", name: "Pip", cli: "claude", workingDir: tmp.path, sessionId: "keep-sid")
+        try JSONEncoder().encode([w1]).write(to: tmp.appendingPathComponent("office-workers.json"))
+
+        let m = LinkMonitor(linkHome: tmp, accountsRoot: tmp.appendingPathComponent("accts"))
+        XCTAssertEqual(m.modelChoices(cli: "claude"), ["haiku", "sonnet", "opus"])
+        XCTAssertEqual(m.modelChoices(cli: "codex"), ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"])
+        XCTAssertTrue(m.modelChoices(cli: "agy").contains("gemini-4-hydrogen-low"))
+        m.teamModels["claude"] = ["opus", "sonnet"]
+        XCTAssertEqual(m.modelChoices(cli: "claude"), ["opus", "sonnet"])
+
+        m.setWorkerModel(workerId: "w1", model: "opus")
+        XCTAssertEqual(m.officeWorkers.first?.model, "opus")
+        XCTAssertEqual(m.officeWorkers.first?.sessionId, "keep-sid")
+        m.setWorkerModel(workerId: "w1", model: "")
+        XCTAssertNil(m.officeWorkers.first?.model)
+
+        // Stay-inside prompt rule for all workers <= 899
+        w1 = m.officeWorkers[0]
+        let workerPrompt = Parsers.workerSystemPrompt(
+            worker: w1,
+            roomName: "Studio A",
+            folder: tmp.path,
+            teammates: [],
+            bossName: "Chief"
+        )
+        XCTAssertTrue(workerPrompt.contains("inside the AI Link app"))
+        XCTAssertTrue(workerPrompt.contains("Never use link_peers, link_tell, link_assign"))
+        XCTAssertLessThanOrEqual(workerPrompt.count, 899)
+    }
+
+    func testBuildTmuxTeamStatesFromPeersTasksAndCapture() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tmuxteam-\(UUID().uuidString)")
+        let peersDir = tmp.appendingPathComponent("peers")
+        let tasksDir = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: peersDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tasksDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let freshMs = now.timeIntervalSince1970 * 1000.0
+        let staleMs = (now.timeIntervalSince1970 - 600) * 1000.0
+
+        try Data(#"{"id":"p-host","name":"host","pane":"%1","seen":\#(freshMs)}"#.utf8)
+            .write(to: peersDir.appendingPathComponent("p-host.json"))
+        try Data(#"{"id":"p-work","name":"coder","pane":"%2","seen":\#(freshMs)}"#.utf8)
+            .write(to: peersDir.appendingPathComponent("p-work.json"))
+        try Data(#"{"id":"p-wait","name":"reviewer","pane":"%3","seen":\#(freshMs)}"#.utf8)
+            .write(to: peersDir.appendingPathComponent("p-wait.json"))
+        try Data(#"{"id":"p-off","name":"old","pane":"%4","seen":\#(staleMs)}"#.utf8)
+            .write(to: peersDir.appendingPathComponent("p-off.json"))
+        try Data(#"[{"id":"t1","toId":"p-work","toName":"coder","status":"open","at":\#(freshMs)}]"#.utf8)
+            .write(to: tasksDir.appendingPathComponent("p-work.json"))
+
+        let panes = [
+            TeamPane(pane: "%1", name: "host", cli: "claude", model: "opus", role: "host"),
+            TeamPane(pane: "%2", name: "coder", cli: "codex", model: "gpt-6-luna", role: "worker"),
+            TeamPane(pane: "%3", name: "reviewer", cli: "agy", model: "gemini-4-hydrogen-high", role: "worker"),
+            TeamPane(pane: "%4", name: "old", cli: "claude", model: "sonnet", role: "worker"),
+            TeamPane(pane: "%5", name: "radar", cli: "node", model: "", role: "radar"),
+        ]
+
+        let built = LinkMonitor.buildTmuxTeam(
+            panes: panes,
+            linkHome: tmp,
+            now: now,
+            capturePane: { pane in
+                if pane == "%3" { return "Allow command?\n[y/N]\n" }
+                if pane == "%1" { return "ready >\n" }
+                return nil
+            }
+        )
+
+        XCTAssertEqual(built.members.count, 4)
+        XCTAssertEqual(built.members.first?.name, "host")
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%1" })?.state, "idle")
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%2" })?.state, "working")
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%3" })?.state, "waiting")
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%4" })?.state, "offline")
+    }
+
+    func testBossPlanPromptIncludesUsageAnd90PercentRule() {
+        let usage = [
+            UsageAccount(
+                cli: "claude",
+                account: "main",
+                limits: [
+                    AccountLimit(name: "5h", pct: 18),
+                    AccountLimit(name: "wk", pct: 42),
+                ]
+            ),
+            UsageAccount(
+                cli: "codex",
+                account: "alt",
+                limits: [AccountLimit(name: "5h", pct: 95)]
+            ),
+        ]
+        let prompt = Parsers.bossPlanPrompt(
+            goal: "Ship feature",
+            folder: "/tmp/proj",
+            team: [],
+            maxWorkers: 3,
+            usage: usage
+        )
+        XCTAssertTrue(prompt.contains("Usage now:"))
+        XCTAssertTrue(prompt.contains("claude/main: 5h 18%, wk 42%"))
+        XCTAssertTrue(prompt.contains("codex/alt: 5h 95%"))
+        XCTAssertTrue(prompt.contains("Do not give tasks to a cli whose limits are above 90%"))
     }
 }

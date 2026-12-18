@@ -250,14 +250,15 @@ const OSA = `on run argv
   return "nomatch"
 end run`
 
-const typeInto = async (peer, text) => {
+export const typeInto = async (peer, text, { tmux = run, wait = sleep } = {}) => {
   if (peer.pane) {
-    if ((await run('tmux', ['send-keys', '-t', peer.pane, '-l', '--', text])) !== null) {
-      await sleep(peer.cli === 'codex' ? 1000 : 250)
-      return (await run('tmux', ['send-keys', '-t', peer.pane, 'Enter'])) !== null
+    if ((await tmux('tmux', ['send-keys', '-t', peer.pane, '-l', '--', text])) !== null) {
+      const delayMs = peer.cli === 'codex' ? 1000 : (/^[\/!]/.test(String(text || '')) ? 400 : 250)
+      await wait(delayMs)
+      return (await tmux('tmux', ['send-keys', '-t', peer.pane, 'Enter'])) !== null
     }
   }
-  if (peer.tty) return ((await run('osascript', ['-e', OSA, `/dev/${peer.tty}`, text])) || '').trim() === 'ok'
+  if (peer.tty) return ((await tmux('osascript', ['-e', OSA, `/dev/${peer.tty}`, text])) || '').trim() === 'ok'
   return false
 }
 
@@ -455,7 +456,7 @@ export async function handleRoomCmd(
   return { ok: false, reason: 'unknown action' }
 }
 
-const handle = async (cmd, peers, ctx = {}) => {
+export const handle = async (cmd, peers, ctx = {}) => {
   if (cmd.kind === 'file' || cmd.type === 'file') {
     await handleFileCmd(cmd, peers, ctx)
     return
@@ -487,17 +488,19 @@ const handle = async (cmd, peers, ctx = {}) => {
   }
   const byId = new Map(peers.map(p => [p.id, p]))
   if (cmd.type === 'prompt') {
+    const type = ctx.type || typeInto
     const tag = cmd.kind === 'task' ? '[remote task] ' : cmd.kind === 'msg' ? '[remote msg] ' : ''
     const targets = cmd.to === 'all' ? peers : [byId.get(cmd.to)].filter(Boolean)
-    for (const p of targets) await typeInto(p, tag + cmd.text)
+    for (const p of targets) await type(p, tag + cmd.text)
   } else if (cmd.type === 'nudge') {
+    const tmux = ctx.tmux || run
     const p = byId.get(cmd.to)
     const keys = KEYS[cmd.action]
     if (p?.pane && keys) {
       if (cmd.action === 'yes') {
-        await run('tmux', ['send-keys', '-t', p.pane, '-l', 'y'])
-        await run('tmux', ['send-keys', '-t', p.pane, 'Enter'])
-      } else await run('tmux', ['send-keys', '-t', p.pane, ...keys])
+        await tmux('tmux', ['send-keys', '-t', p.pane, '-l', 'y'])
+        await tmux('tmux', ['send-keys', '-t', p.pane, 'Enter'])
+      } else await tmux('tmux', ['send-keys', '-t', p.pane, ...keys])
     }
   } else if (cmd.type === 'task') {
     // Not awaited: opening a new session can take a minute, and the sync loop must keep the phone online.

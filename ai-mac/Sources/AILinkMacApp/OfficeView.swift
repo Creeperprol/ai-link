@@ -9,12 +9,25 @@ private struct SlashCommand: Identifiable {
 }
 
 private let SLASH_COMMANDS: [SlashCommand] = [
+    SlashCommand(id: "compact", cmd: "/compact", desc: "Summarize recent chat into new session"),
     SlashCommand(id: "clear", cmd: "/clear", desc: "Clear chat & start fresh session"),
+    SlashCommand(id: "model", cmd: "/model", desc: "Change worker model (/model <name>)"),
+    SlashCommand(id: "cost", cmd: "/cost", desc: "Show account quota & token estimate"),
+    SlashCommand(id: "usage", cmd: "/usage", desc: "Show account usage & token estimate"),
+    SlashCommand(id: "status", cmd: "/status", desc: "Show CLI, model, folder & session"),
+    SlashCommand(id: "context", cmd: "/context", desc: "Show chat length & token estimate"),
+    SlashCommand(id: "export", cmd: "/export", desc: "Write chat to ~/Desktop/<worker>-chat.md"),
+    SlashCommand(id: "resume", cmd: "/resume", desc: "Show or set sessionId to resume"),
+    SlashCommand(id: "rename", cmd: "/rename", desc: "Rename this worker (/rename <name>)"),
+    SlashCommand(id: "cd", cmd: "/cd", desc: "Change worker folder (/cd <folder>)"),
+    SlashCommand(id: "stop", cmd: "/stop", desc: "Reset running worker state to idle"),
+    SlashCommand(id: "retry", cmd: "/retry", desc: "Resend last user message"),
+    SlashCommand(id: "copy", cmd: "/copy", desc: "Copy last reply to clipboard"),
+    SlashCommand(id: "help", cmd: "/help", desc: "Show native commands (any other /x goes to AI)"),
     SlashCommand(id: "new", cmd: "/new", desc: "Start a new conversation"),
     SlashCommand(id: "hire", cmd: "/hire", desc: "Hire a new office worker"),
     SlashCommand(id: "room", cmd: "/room", desc: "Open Meeting Room tab"),
     SlashCommand(id: "close", cmd: "/close", desc: "Close this chat panel"),
-    SlashCommand(id: "help", cmd: "/help", desc: "Show available / commands"),
 ]
 
 public struct OfficeView: View {
@@ -33,6 +46,7 @@ public struct OfficeView: View {
     @State private var showHire = false
     @State private var hireName = ""
     @State private var hireCli = "agy"
+    @State private var hireModel = ""
     @State private var hireSeed = 0
     @State private var hireBoss = false
     @State private var hireDepartment = "ENG"
@@ -43,6 +57,7 @@ public struct OfficeView: View {
     @State private var confirmFireId: String? = nil
     @State private var showJobEditor = false
     @State private var jobDraft = ""
+    @State private var modelDraft = ""
     @State private var showFloorSettings = false
     @State private var showAppSettings = false
     @State private var showTeamSetup = false
@@ -204,8 +219,10 @@ public struct OfficeView: View {
             showJobEditor = false
             if let next, let w = monitor.officeWorkers.first(where: { $0.id == next }) {
                 jobDraft = w.jobPrompt
+                modelDraft = w.model ?? ""
             } else {
                 jobDraft = ""
+                modelDraft = ""
             }
             if next != nil {
                 focusChatField()
@@ -307,6 +324,7 @@ public struct OfficeView: View {
             PixelButton(showHire ? "CLOSE" : "HIRE", icon: showHire ? nil : .plus, tone: .accent(PixelTheme.mint)) {
                 if !showHire {
                     hireSeed = 0; hireSuggested = ""; hireName = ""; refreshHireName()
+                    hireModel = ""
                     hireDepartment = monitor.roomDepartments(activeRoomId).first ?? "ENG"
                     hireJobPrompt = ""
                     hireAccount = accountsForHireCli.first ?? "main"
@@ -364,6 +382,7 @@ public struct OfficeView: View {
                         let color = PixelBotKind(kindString: cli).accentColor
                         Button {
                             hireCli = cli
+                            hireModel = ""
                             refreshHireName()
                             if !accountsForHireCli.contains(hireAccount) {
                                 hireAccount = accountsForHireCli.first ?? "main"
@@ -440,6 +459,8 @@ public struct OfficeView: View {
                     Spacer(minLength: 0)
                 }
 
+                modelPickerRow(cli: hireCli, selection: $hireModel, labelSize: 10)
+
                 FolderPicker(
                     title: "WORKING FOLDER",
                     folder: $hireDir,
@@ -473,6 +494,9 @@ public struct OfficeView: View {
                             : hireName
                         if hireBoss {
                             monitor.hireBoss(name: finalName, cli: hireCli, account: hireAccount, roomId: activeRoomId)
+                            if !hireModel.isEmpty, let hired = monitor.officeWorkers.last {
+                                monitor.setWorkerModel(workerId: hired.id, model: hireModel)
+                            }
                         } else {
                             monitor.hireOfficeWorker(
                                 name: finalName,
@@ -481,10 +505,12 @@ public struct OfficeView: View {
                                 department: hireDepartment,
                                 account: hireAccount,
                                 roomId: activeRoomId,
-                                jobPrompt: hireJobPrompt
+                                jobPrompt: hireJobPrompt,
+                                model: hireModel.isEmpty ? nil : hireModel
                             )
                         }
                         hireBoss = false
+                        hireModel = ""
                         hireDepartment = "ENG"
                         hireJobPrompt = ""
                         showHire = false
@@ -517,6 +543,10 @@ public struct OfficeView: View {
                                 PixelBadge(worker.cli, color: bot.accentColor)
                                 PixelBadge(accountDisplayName(cli: worker.cli, account: worker.account), color: PixelTheme.roomHR)
                             }
+                            Text("model: \((worker.model?.isEmpty == false) ? worker.model! : "default")")
+                                .font(PixelTheme.mono(9, weight: .medium))
+                                .foregroundStyle(PixelTheme.textMuted)
+                                .lineLimit(1)
                             Text(folderShort)
                                 .font(PixelTheme.mono(9, weight: .regular))
                                 .foregroundStyle(PixelTheme.textMuted)
@@ -530,6 +560,7 @@ public struct OfficeView: View {
                                 showJobEditor = false
                             } else {
                                 jobDraft = worker.jobPrompt
+                                modelDraft = worker.model ?? ""
                                 showJobEditor = true
                             }
                         } label: {
@@ -654,9 +685,14 @@ public struct OfficeView: View {
 
                 Rectangle().fill(PixelTheme.border).frame(height: 2)
 
+                // Quick command chips
+                workerCommandChips(for: worker, disabled: isWorking)
+
+                Rectangle().fill(PixelTheme.border).frame(height: 1)
+
                 // Input bar
                 HStack(spacing: 6) {
-                    TextField("Message or /cmd…", text: $draftMessage)
+                    TextField("Message, /cmd, or !sh…", text: $draftMessage)
                         .textFieldStyle(.plain)
                         .font(PixelTheme.mono(11, weight: .regular))
                         .foregroundStyle(PixelTheme.textPrimary)
@@ -714,14 +750,48 @@ public struct OfficeView: View {
         }
     }
 
+    private func workerCommandChips(for worker: OfficeWorker, disabled: Bool) -> some View {
+        let chips = ["/compact", "/clear", "/model", "/cost", "/status", "/stop", "/retry"]
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(chips, id: \.self) { chip in
+                    let chipDisabled = disabled && chip != "/stop"
+                    Button {
+                        if chip == "/model" {
+                            draftMessage = "/model "
+                            focusChatField()
+                        } else {
+                            draftMessage = ""
+                            Sfx.play(.typing)
+                            focusChatField()
+                            Task { _ = await monitor.handleWorkerCommand(worker: worker, text: chip) }
+                        }
+                    } label: {
+                        Text(chip)
+                            .font(PixelTheme.mono(9.5, weight: .bold))
+                            .foregroundStyle(chipDisabled ? PixelTheme.textMuted : PixelTheme.textPrimary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(PixelTheme.bg)
+                            .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(chipDisabled)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+        }
+        .background(PixelTheme.surface)
+    }
+
     private func runSlashCommand(_ raw: String, worker: OfficeWorker) {
         let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         draftMessage = ""
         switch cmd {
-        case "/clear", "/new":
-            monitor.clearOfficeChat(worker)
         case "/hire":
             hireSeed = 0; hireSuggested = ""; hireName = ""; refreshHireName()
+            hireModel = ""
             hireDepartment = "ENG"
             hireJobPrompt = ""
             hireAccount = accountsForHireCli.first ?? "main"
@@ -731,36 +801,82 @@ public struct OfficeView: View {
             onOpenRoom()
         case "/close":
             monitor.closeOfficeChat()
-        case "/help":
-            let text = SLASH_COMMANDS.map { "\($0.cmd) — \($0.desc)" }.joined(separator: "\n")
-            monitor.appendLocalOfficeNote(text, to: worker)
+        case "/model":
+            draftMessage = "/model "
+            focusChatField()
+        case "/new":
+            Sfx.play(.typing)
+            focusChatField()
+            Task { _ = await monitor.handleWorkerCommand(worker: worker, text: "/clear") }
         default:
-            monitor.appendLocalOfficeNote("Unknown command \(cmd). Type /help for commands.", to: worker)
+            Sfx.play(.typing)
+            focusChatField()
+            Task { _ = await monitor.handleWorkerCommand(worker: worker, text: cmd) }
         }
     }
 
     private func submitDraft(to worker: OfficeWorker) {
         let clean = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        if clean.hasPrefix("/") {
-            let first = clean.split(separator: " ").first.map(String.init) ?? clean
-            if let match = matchingSlashCommands.first, clean == "/" {
-                runSlashCommand(match.cmd, worker: worker)
-            } else {
-                runSlashCommand(first, worker: worker)
-            }
+        let lower = clean.lowercased()
+        if lower == "/stop" {
+            draftMessage = ""
+            Sfx.play(.typing)
+            isChatFocused = true
+            Task { _ = await monitor.handleWorkerCommand(worker: worker, text: clean) }
             return
         }
         guard worker.state != .working else { return }
+        if clean == "/", let match = matchingSlashCommands.first {
+            runSlashCommand(match.cmd, worker: worker)
+            return
+        }
+        if lower == "/hire" || lower == "/room" || lower == "/close" || lower == "/new" {
+            runSlashCommand(lower, worker: worker)
+            return
+        }
+        if clean.hasPrefix("/") || clean.hasPrefix("!") {
+            draftMessage = ""
+            Sfx.play(.typing)
+            isChatFocused = true
+            Task { _ = await monitor.handleWorkerCommand(worker: worker, text: clean) }
+            return
+        }
         draftMessage = ""
         Sfx.play(.typing)
         monitor.sendOfficeMessage(clean, to: worker)
         isChatFocused = true
     }
 
+    private func modelPickerRow(cli: String, selection: Binding<String>, labelSize: CGFloat) -> some View {
+        let choices = monitor.modelChoices(cli: cli)
+        let current = selection.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: 6) {
+            Text("MODEL")
+                .font(PixelTheme.mono(labelSize, weight: .bold))
+                .foregroundStyle(PixelTheme.textMuted)
+
+            Picker("MODEL", selection: selection) {
+                Text("Default").tag("")
+                if !current.isEmpty && !choices.contains(current) {
+                    Text(current).tag(current)
+                }
+                ForEach(choices, id: \.self) { m in
+                    Text(m).tag(m)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .font(PixelTheme.mono(labelSize, weight: .medium))
+
+            Spacer(minLength: 0)
+        }
+    }
+
     private func jobEditorPanel(for worker: OfficeWorker) -> some View {
         var previewWorker = worker
         previewWorker.jobPrompt = jobDraft
+        previewWorker.model = modelDraft.isEmpty ? nil : modelDraft
         let generated = monitor.systemPrompt(for: previewWorker)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -779,6 +895,8 @@ public struct OfficeView: View {
             .padding(6)
             .background(PixelTheme.bg)
             .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1.5))
+
+            modelPickerRow(cli: worker.cli, selection: $modelDraft, labelSize: 9)
 
             Text("EXTRA INSTRUCTIONS")
                 .font(PixelTheme.mono(9, weight: .bold))
@@ -801,6 +919,7 @@ public struct OfficeView: View {
                 }
                 PixelButton("SAVE", tone: .accent(PixelTheme.mint)) {
                     monitor.setJobPrompt(worker.id, jobDraft)
+                    monitor.setWorkerModel(workerId: worker.id, model: modelDraft.isEmpty ? nil : modelDraft)
                     showJobEditor = false
                 }
             }
@@ -852,8 +971,8 @@ private struct LivingOfficeFloor: View {
 
     var body: some View {
         GeometryReader { outer in
-            let maxFloorH: CGFloat = departments.count <= 3 ? 310 : 370
-            let cappedH = max(220, min(maxFloorH, round(outer.size.height * 0.58)))
+            let maxFloorH: CGFloat = departments.count <= 3 ? 400 : 460
+            let cappedH = max(220, min(maxFloorH, round(outer.size.height * 0.8)))
             let zoom = outer.size.height / max(1, cappedH)
             let logicalSize = CGSize(width: outer.size.width / zoom, height: cappedH)
             PixelCard(borderColor: PixelTheme.border, padding: 0) {

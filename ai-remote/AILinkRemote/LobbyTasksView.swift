@@ -717,7 +717,7 @@ private struct PhoneLobbyStage: View {
 
             // Visitors walking in/out through the doors
             if !reduceMotion {
-                TimelineView(.periodic(from: .now, by: 0.1)) { tl in
+                LiveTimeline(by: 0.1) { tl in
                     let t = tl.date.timeIntervalSinceReferenceDate
                     ZStack {
                         ForEach(0..<2, id: \.self) { v in
@@ -735,7 +735,7 @@ private struct PhoneLobbyStage: View {
             }
 
             // Receptionist AI assistant + speech bubble behind the desk
-            TimelineView(.periodic(from: .now, by: 3)) { tl in
+            LiveTimeline(by: 3) { tl in
                 let g = greetings
                 let idx = Int(tl.date.timeIntervalSinceReferenceDate / 3) % max(1, g.count)
                 speechBubble(g[idx])
@@ -811,7 +811,7 @@ private struct PhoneMascotSpriteView: View {
 
     var body: some View {
         if animate && !reduceMotion {
-            TimelineView(.periodic(from: .now, by: 0.45)) { context in
+            LiveTimeline(by: 0.45) { context in
                 let tick = Int(context.date.timeIntervalSinceReferenceDate / 0.45)
                 Canvas { canvas, _ in
                     draw(in: &canvas, tick: tick)

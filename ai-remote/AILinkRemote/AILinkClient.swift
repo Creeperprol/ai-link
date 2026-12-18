@@ -133,6 +133,13 @@ final class AILinkClient: ObservableObject {
         return ["main"] + names.filter { $0 != "main" }.sorted()
     }
 
+    private var lastStatusSig: Int = 0
+    private static func statusSignature(_ data: Data) -> Int {
+        var text = String(decoding: data, as: UTF8.self)
+        if let r = text.range(of: #""updatedAt":[0-9.eE+-]+"#, options: .regularExpression) { text.removeSubrange(r) }
+        return text.hashValue
+    }
+
     func startPolling() {
         stopPolling()
         #if DEBUG
@@ -190,11 +197,20 @@ final class AILinkClient: ObservableObject {
                 lastError = "HTTP \(code)"
                 return
             }
+            // Speed: skip decoding and re-drawing the whole app when nothing changed
+            // (the relay bumps updatedAt on every heartbeat, so ignore that field).
+            let sig = Self.statusSignature(data)
+            if sig == lastStatusSig, status != nil {
+                if !isConnected { isConnected = true }
+                if lastError != nil { lastError = nil }
+                return
+            }
             let next = try JSONDecoder().decode(StatusResponse.self, from: data)
             CrewNotifier.shared.compare(old: status?.peers, new: next.peers, name: { [weak self] in self?.displayName(for: $0) ?? $0.name })
+            lastStatusSig = sig
             status = next
-            isConnected = true
-            lastError = nil
+            if !isConnected { isConnected = true }
+            if lastError != nil { lastError = nil }
         } catch {
             isConnected = false
             lastError = error.localizedDescription
@@ -1045,6 +1061,7 @@ final class CrewNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(_ p: PeerInfo, name: String, finished: Bool) {
+        SoundFX.play(finished ? .done : .mascot)
         let content = UNMutableNotificationContent()
         content.title = "\(mascotFace(p.cli)) \(name) \(finished ? "finished" : "needs you")"
         content.subtitle = [p.cli, p.machine].filter { !$0.isEmpty }.joined(separator: " · ")

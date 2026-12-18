@@ -325,6 +325,8 @@ private struct MainContentView: View {
             RoomView(monitor: monitor)
         case .server:
             VitalsView(monitor: monitor)
+        case .tmuxTeam:
+            TmuxTeamFloorView(monitor: monitor)
         case .boss:
             BossOfficeView(monitor: monitor)
         case .project(let roomId):
@@ -352,7 +354,7 @@ private struct MainContentView: View {
 
         let rooms = monitor.officeRooms
         let floor = place.floorNumber(in: rooms)
-        let maxFloor = 3 + rooms.count
+        let maxFloor = 4 + rooms.count
         let destinationFloor: Int?
         switch event.keyCode {
         case 126: destinationFloor = min(maxFloor, floor + 1) // up arrow
@@ -373,6 +375,7 @@ private struct MainContentView: View {
     private func place(onFloor floor: Int, rooms: [OfficeRoom]) -> BuildingPlace? {
         if floor == 1 { return .lobby }
         if floor == BuildingPlace.meeting.floorNumber(in: rooms) { return .meeting }
+        if floor == BuildingPlace.tmuxTeam.floorNumber(in: rooms) { return .tmuxTeam }
         if floor == BuildingPlace.boss.floorNumber(in: rooms) { return .boss }
         return rooms.first(where: { BuildingPlace.project($0.id).floorNumber(in: rooms) == floor }).map { .project($0.id) }
     }

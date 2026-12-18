@@ -13,6 +13,8 @@ import { detectModel } from './model.mjs'
 import { readHosts, addHost, removeHost } from './hosts.mjs'
 import { readCache, readRemoved, agyAccount } from './accounts.mjs'
 import { buildOfficeContext } from './office-context.mjs'
+import { askGemini } from './gemini-web.mjs'
+import { runGeminiAgent } from './gemini-agent.mjs'
 
 const HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 const CLI = process.env.LINK_CLI || 'agent'
@@ -106,7 +108,7 @@ const alive = pid => {
 // ---------- presence ----------
 // chain: this server's parent processes, so listen.mjs (a Claude Code hook) can find the session of its own window.
 let myChain = []
-const beat = () => adoptPaneName() || showName(myName) || writeJson(dir('peers', `${ID}.json`), { id: ID, name: myName, cli: CLI, cwd: CWD, pid: process.pid, chain: myChain, tty: myTty, pane: PANE, seen: Date.now() })
+const beat = () => adoptPaneName() || showName(myName) || writeJson(dir('peers', `${ID}.json`), { id: ID, name: myName, cli: CLI, cwd: CWD, pid: process.pid, chain: myChain, tty: myTty, pane: PANE, team: MY_TEAM || undefined, seen: Date.now() })
 
 const peers = ({ includeSelf = false } = {}) => {
   const out = []
@@ -125,8 +127,26 @@ const peers = ({ includeSelf = false } = {}) => {
 }
 
 const isTmuxPeer = p => Boolean(p && (p.pane || p.remote))
+// AI Link app team: sessions started by the app (AI_LINK_WORKER_ID) only see their own team.
+//   "boss:<pid>" and "<pid>:<name>" (tmux boss projects) -> project <pid>; an office worker id -> its studio.
+const appTeamOf = workerId => {
+  const id = String(workerId || '').trim()
+  if (!id) return ''
+  if (id.startsWith('boss:')) return `p:${id.slice(5)}`
+  if (id.includes(':')) return `p:${id.slice(0, id.indexOf(':'))}`
+  try {
+    const staff = JSON.parse(fs.readFileSync(path.join(HOME, 'office-workers.json'), 'utf8'))
+    const w = Array.isArray(staff) ? staff.find(x => String(x?.id) === id) : null
+    if (w?.roomId) return `r:${w.roomId}`
+  } catch {}
+  return `w:${id}`
+}
+const MY_TEAM = appTeamOf(process.env.AI_LINK_WORKER_ID)
 const scopedPeers = (includeNonTmux = false) => {
-  const all = peers()
+  const everyone = peers()
+  // Inside the app: only my own team, never outside sessions (tmux host, codex-*, agy-*).
+  const all = MY_TEAM ? everyone.filter(p => p.team === MY_TEAM) : everyone
+  if (MY_TEAM) return { list: all, hidden: 0 }
   if (includeNonTmux || process.env.LINK_TMUX_ONLY === '0') return { list: all, hidden: 0 }
   const list = all.filter(isTmuxPeer)
   return { list, hidden: all.length - list.length }
@@ -436,10 +456,15 @@ const TOOLS = [
   { name: 'link_usage', description: 'Show cached rate-limit usage and reset times for every Claude, Codex and agy account, plus which account per CLI has the most room.', inputSchema: { type: 'object', properties: {} } },
   { name: 'link_office', description: 'Show where you are in the AI Link office: who you are, your studio, team, boss project board, and studio folder files.', inputSchema: { type: 'object', properties: { studio: { type: 'string', description: 'Optional studio name or id.' } } } },
   { name: 'link_hire', description: 'Boss only. Request a teammate for your studio, within the floor hire limit set by the user.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, cli: { type: 'string', enum: ['claude', 'codex', 'agy'] }, department: { type: 'string' }, job: { type: 'string' } }, required: ['cli', 'job'] } },
+  { name: 'link_gemini', description: 'Send a prompt to your logged-in gemini.google.com Chrome tab via CDP and return the reply.', inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, model: { type: 'string', enum: ['fast', 'thinking', 'pro'] }, newChat: { type: 'boolean' }, timeout: { type: 'number', description: 'Timeout in seconds (default 120).' } }, required: ['prompt'] } },
+  { name: 'link_gemini_agent', description: 'Run a terminal-command agent loop using Gemini web (requires auto: true to execute commands without TTY prompt).', inputSchema: { type: 'object', properties: { task: { type: 'string' }, cwd: { type: 'string' }, auto: { type: 'boolean' }, maxSteps: { type: 'number' } }, required: ['task'] } },
 ]
 
 const ok = text => ({ content: [{ type: 'text', text }] })
 const fail = text => ({ content: [{ type: 'text', text }], isError: true })
+const APP_WORKER_NOTICE = 'You are inside the AI Link app: you can only reach your own team (see link_office); outside sessions are off-limits.'
+const isAppBoss = () => String(process.env.AI_LINK_WORKER_ID || '').startsWith('boss:')
+const isAppWorker = () => Boolean(process.env.AI_LINK_WORKER_ID)
 
 const listWith = (list, models = []) => (list.length ? list.map((p, i) => `${p.name}  [${p.cli}${models[i] ? `, ${models[i]}` : ''}]  ${path.basename(p.cwd)}${p.pane ? `  tmux:${p.pane}` : ''}${p.remote ? `  on ${p.machine}` : ''}  (${p.id.slice(0, 8)})`).join('\n') : 'No tmux AI sessions running.')
 
@@ -458,7 +483,7 @@ const call = async (name, a) => {
     case 'link_peers': {
       const others = liveHosts().filter(h => h.id !== ID).map(h => h.name)
       const { list, hidden } = scopedPeers(Boolean(a.include_non_tmux))
-      const here = (await windowAis()).filter(w => !list.some(p => p.pane === w.pane))
+      const here = MY_TEAM ? [] : (await windowAis()).filter(w => !list.some(p => p.pane === w.pane))
       const extra = here.length ? `\nIn this tmux window, not linked yet: ${here.map(w => `${w.cli} (pane ${w.pane})`).join(', ')}. Ask the person to start link in them, or use link-grid.sh.` : ''
       const hiddenNote = hidden > 0 ? `\n(${hidden} non-tmux session(s) hidden; only tmux AIs are used unless the user asks — pass include_non_tmux: true if asked.)` : ''
       // Each session's current model (read from what its CLI records; '' when it cannot tell, and for other machines).
@@ -472,11 +497,11 @@ const call = async (name, a) => {
       const includeNonTmux = Boolean(a.include_non_tmux)
       const m = pick(scopedPeers(includeNonTmux).list, a.to)
       if (m.length === 0) {
-        if (!includeNonTmux) {
+        if (!includeNonTmux && !MY_TEAM) {
           const nonTmux = pick(peers(), a.to)
           if (nonTmux.length > 0) return fail(`"${nonTmux[0].name}" is outside tmux. Only AI sessions in tmux are used unless the user explicitly asks (pass include_non_tmux: true).`)
         }
-        return fail(`No session matches "${a.to}".`)
+        return fail(MY_TEAM ? `No one in your team is called "${a.to}". ${APP_WORKER_NOTICE}` : `No session matches "${a.to}".`)
       }
       if (m.length > 1) return fail(`"${a.to}" is ambiguous: ${m.map(p => p.name).join(', ')}`)
       send(m[0].id, 'msg', { text: String(a.text) })
@@ -498,6 +523,7 @@ const call = async (name, a) => {
       return ok(msgs.length ? msgs.map(show).join('\n\n') : 'Inbox is empty.')
     }
     case 'link_host': {
+      if (isAppWorker() && !isAppBoss()) return fail(`${APP_WORKER_NOTICE} Only your boss hands out work.`)
       if (a.on === false) {
         removeHost(HOME, ID)
         return ok('No longer hosting.')
@@ -507,17 +533,18 @@ const call = async (name, a) => {
       return ok(`${myName} is a host${others.length ? ` (with ${others.join(', ')})` : ''}. Use link_assign to hand out work.`)
     }
     case 'link_assign': {
+      if (isAppWorker() && !isAppBoss()) return fail(`${APP_WORKER_NOTICE} Only your boss hands out work.`)
       if (!amHost()) return fail('This session is not a host. Call link_host first.')
       const includeNonTmux = Boolean(a.include_non_tmux)
       const { list } = scopedPeers(includeNonTmux)
       const hosts = liveHosts().map(h => h.id)
       const chosen = a.worker === 'all' ? list.filter(p => !hosts.includes(p.id)) : pick(list, a.worker)
       if (chosen.length === 0) {
-        if (a.worker !== 'all' && !includeNonTmux) {
+        if (a.worker !== 'all' && !includeNonTmux && !MY_TEAM) {
           const nonTmux = pick(peers(), a.worker)
           if (nonTmux.length > 0) return fail(`"${nonTmux[0].name}" is outside tmux. Only AI sessions in tmux are used unless the user explicitly asks (pass include_non_tmux: true).`)
         }
-        return fail(`No session matches "${a.worker}".`)
+        return fail(MY_TEAM ? `No one in your team is called "${a.worker}". ${APP_WORKER_NOTICE}` : `No session matches "${a.worker}".`)
       }
       if (a.worker !== 'all' && chosen.length > 1) return fail(`"${a.worker}" is ambiguous: ${chosen.map(p => p.name).join(', ')}`)
       const tasks = loadTasks(ID)
@@ -594,6 +621,32 @@ const call = async (name, a) => {
       while (fs.existsSync(file)) file = path.join(inbox, `${++at}.json`)
       writeJson(file, { action: 'hire', roomId, bossId, name, cli: a.cli, department, job })
       return ok(`Hire requested: ${name} (${used + 1}/${limit})`)
+    }
+    case 'link_gemini': {
+      try {
+        const text = await askGemini({
+          prompt: String(a.prompt),
+          model: a.model,
+          newChat: Boolean(a.newChat),
+          timeout: a.timeout === undefined ? 120 : Number(a.timeout),
+        })
+        return ok(text)
+      } catch (e) {
+        return fail(e?.message || String(e))
+      }
+    }
+    case 'link_gemini_agent': {
+      try {
+        const res = await runGeminiAgent({
+          task: String(a.task),
+          cwd: a.cwd ? String(a.cwd) : CWD,
+          auto: Boolean(a.auto),
+          maxSteps: a.maxSteps === undefined ? 12 : Number(a.maxSteps),
+        })
+        return ok(res.answer)
+      } catch (e) {
+        return fail(e?.message || String(e))
+      }
     }
     default:
       return fail(`Unknown tool ${name}`)

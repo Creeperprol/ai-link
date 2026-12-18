@@ -189,7 +189,7 @@ struct PixelButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: { SoundFX.play(.click); action() }) {
             HStack(spacing: 6) {
                 if let icon {
                     PixelIcon(kind: icon, color: isDisabled ? PixelTheme.textMuted : tone.foregroundColor, pixelSize: 1.5)

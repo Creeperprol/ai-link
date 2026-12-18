@@ -86,7 +86,7 @@ struct PixelSpriteView: View {
                     drawSprite(in: &canvas, tick: 0)
                 }
             } else {
-                TimelineView(.periodic(from: .now, by: 0.45)) { context in
+                LiveTimeline(by: 0.45) { context in
                     let tick = Int(context.date.timeIntervalSinceReferenceDate / 0.45)
                     Canvas { canvas, _ in
                         drawSprite(in: &canvas, tick: tick)

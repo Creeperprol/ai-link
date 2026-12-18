@@ -64,7 +64,7 @@ struct PhoneStudioFloor: View {
                         floorBranch(time: 0)
                             .frame(width: logicalSize.width, height: logicalSize.height)
                     } else {
-                        TimelineView(.periodic(from: .now, by: 0.14)) { ctx in
+                        LiveTimeline(by: 0.14) { ctx in
                             floorBranch(time: ctx.date.timeIntervalSinceReferenceDate)
                                 .frame(width: logicalSize.width, height: logicalSize.height)
                         }

@@ -303,6 +303,7 @@ public struct OfficeWorker: Identifiable, Codable, Equatable, Sendable {
     public var isBoss: Bool
     public var jobPrompt: String
     public var hiredByBoss: Bool?
+    public var model: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -319,7 +320,8 @@ public struct OfficeWorker: Identifiable, Codable, Equatable, Sendable {
         account: String = "main",
         isBoss: Bool = false,
         jobPrompt: String = "",
-        hiredByBoss: Bool? = nil
+        hiredByBoss: Bool? = nil,
+        model: String? = nil
     ) {
         self.isBoss = isBoss
         self.id = id
@@ -337,10 +339,12 @@ public struct OfficeWorker: Identifiable, Codable, Equatable, Sendable {
         self.account = trimmedAccount.isEmpty ? "main" : trimmedAccount
         self.jobPrompt = jobPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         self.hiredByBoss = hiredByBoss
+        let trimmedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.model = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, role, department, cli, workingDir, sessionId, state, messages, deskIndex, roomId, account, isBoss, jobPrompt, hiredByBoss
+        case id, name, role, department, cli, workingDir, sessionId, state, messages, deskIndex, roomId, account, isBoss, jobPrompt, hiredByBoss, model
     }
 
     public init(from decoder: Decoder) throws {
@@ -363,6 +367,9 @@ public struct OfficeWorker: Identifiable, Codable, Equatable, Sendable {
         jobPrompt = ((try? c.decodeIfPresent(String.self, forKey: .jobPrompt)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         hiredByBoss = try? c.decodeIfPresent(Bool.self, forKey: .hiredByBoss)
+        let decodedModel = (try? c.decodeIfPresent(String.self, forKey: .model))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        model = (decodedModel?.isEmpty == false) ? decodedModel : nil
     }
 }
 
@@ -914,5 +921,34 @@ public struct SkillInfo: Codable, Identifiable, Equatable, Sendable {
         description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
         home = (try? c.decodeIfPresent(String.self, forKey: .home)) ?? ""
         self.in = (try? c.decodeIfPresent([String: Bool].self, forKey: .in)) ?? [:]
+    }
+}
+
+public struct TmuxMember: Codable, Identifiable, Equatable, Sendable {
+    public var name: String
+    public var pane: String
+    public var cli: String
+    public var model: String
+    public var role: String
+    public var state: String
+    public var since: Date
+    public var id: String { pane }
+
+    public init(
+        name: String,
+        pane: String,
+        cli: String,
+        model: String = "",
+        role: String = "worker",
+        state: String = "idle",
+        since: Date = Date()
+    ) {
+        self.name = name
+        self.pane = pane
+        self.cli = cli
+        self.model = model
+        self.role = role
+        self.state = state
+        self.since = since
     }
 }

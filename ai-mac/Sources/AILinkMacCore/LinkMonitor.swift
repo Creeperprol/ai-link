@@ -27,6 +27,7 @@ public final class LinkMonitor: ObservableObject {
     @Published public var skills: [SkillInfo] = []
     @Published public var sharedRules: String = ""
     @Published public var terminalText: String = ""
+    @Published public var tmuxTeam: [TmuxMember] = []
 
     public var deskVisible: Bool = false {
         didSet {
@@ -69,6 +70,8 @@ public final class LinkMonitor: ObservableObject {
     private var activeDeskTab: String? = nil
     private var terminalPollTask: Task<Void, Never>? = nil
     private var deskStatsTask: Task<Void, Never>? = nil
+    private var isRefreshingTmuxTeam = false
+    private var tmuxPaneStateCache: [String: TmuxPaneSnapshot] = [:]
     private var tickCount = 0
     private var appRoomTask: Task<Void, Never>?
     private var appRoomPaused = false
@@ -128,6 +131,7 @@ public final class LinkMonitor: ObservableObject {
         let slowTick = (tickCount == 1) || (tickCount % 5 == 0)
         if slowTick {
             refreshTeam()
+            refreshTmuxTeam()
         }
 
         let linkHome = self.linkHome
@@ -412,7 +416,8 @@ public final class LinkMonitor: ObservableObject {
         department: String = "ENG",
         account: String = "main",
         roomId: String? = nil,
-        jobPrompt: String = ""
+        jobPrompt: String = "",
+        model: String? = nil
     ) {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = cleanName.isEmpty ? "Employee \(officeWorkers.count + 1)" : cleanName
@@ -436,7 +441,8 @@ public final class LinkMonitor: ObservableObject {
             deskIndex: desk,
             roomId: targetRoomId,
             account: cleanAccount,
-            jobPrompt: jobPrompt
+            jobPrompt: jobPrompt,
+            model: Self.sanitizedModel(model)
         )
         officeWorkers.append(worker)
         selectedOfficeWorkerId = worker.id
@@ -478,6 +484,7 @@ public final class LinkMonitor: ObservableObject {
         let account = officeWorkers[idx].account
         let workDir = officeWorkers[idx].workingDir
         let prevSessionId = officeWorkers[idx].sessionId
+        let workerModel = officeWorkers[idx].model
         let sysPrompt = systemPrompt(for: officeWorkers[idx])
         let accountsRoot = self.accountsRoot
 
@@ -490,6 +497,7 @@ public final class LinkMonitor: ObservableObject {
                 workingDir: workDir,
                 sessionId: prevSessionId,
                 systemPrompt: sysPrompt,
+                model: workerModel,
                 workerId: workerId,
                 workerName: workerName
             )
@@ -635,16 +643,28 @@ public final class LinkMonitor: ObservableObject {
         }
     }
 
+    public nonisolated static func sanitizedModel(_ model: String?) -> String? {
+        let clean = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              clean.count <= 40,
+              clean.range(of: #"^[A-Za-z0-9._:-]{1,40}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return clean
+    }
+
     public nonisolated static func standaloneWorkerArguments(
         cli: String,
         prompt: String,
         workingDir: String,
         sessionId: String?,
-        systemPrompt: String = ""
+        systemPrompt: String = "",
+        model: String? = nil
     ) -> [String] {
         let sys = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSession = (sid?.isEmpty == false)
+        let validModel = sanitizedModel(model)
 
         switch cli {
         case "codex":
@@ -652,12 +672,21 @@ public final class LinkMonitor: ObservableObject {
                 ? "[YOUR JOB]\n\(sys)\n[/YOUR JOB]\n\n\(prompt)"
                 : prompt
             if let sid, !sid.isEmpty {
-                return ["codex", "exec", "resume", sid, "--dangerously-bypass-approvals-and-sandbox", "--json", effectivePrompt]
+                var args = ["codex", "exec", "resume", sid, "--dangerously-bypass-approvals-and-sandbox", "--json"]
+                if let validModel { args += ["-m", validModel] }
+                args.append(effectivePrompt)
+                return args
             } else {
-                return ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--json", "-C", workingDir, effectivePrompt]
+                var args = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--json", "-C", workingDir]
+                if let validModel { args += ["-m", validModel] }
+                args.append(effectivePrompt)
+                return args
             }
         case "claude":
             var args = ["claude", "-p", prompt, "--output-format", "json", "--dangerously-skip-permissions"]
+            if let validModel {
+                args += ["--model", validModel]
+            }
             if !sys.isEmpty {
                 args += ["--append-system-prompt", sys]
             }
@@ -670,6 +699,9 @@ public final class LinkMonitor: ObservableObject {
                 ? "[YOUR JOB]\n\(sys)\n[/YOUR JOB]\n\n\(prompt)"
                 : prompt
             var args = ["agy", "-p", effectivePrompt, "--output-format", "json", "--dangerously-skip-permissions"]
+            if let validModel {
+                args += ["--model", validModel]
+            }
             if let sid, !sid.isEmpty {
                 args += ["--resume", sid]
             }
@@ -717,6 +749,7 @@ public final class LinkMonitor: ObservableObject {
         workingDir: String,
         sessionId: String?,
         systemPrompt: String = "",
+        model: String? = nil,
         workerId: String = "",
         workerName: String = "",
         timeoutSeconds: TimeInterval = 15 * 60
@@ -744,7 +777,8 @@ public final class LinkMonitor: ObservableObject {
             prompt: prompt,
             workingDir: dirURL.path,
             sessionId: sessionId,
-            systemPrompt: systemPrompt
+            systemPrompt: systemPrompt,
+            model: model
         )
 
         let outPipe = Pipe()
@@ -2018,6 +2052,34 @@ extension LinkMonitor {
         saveOfficeWorkers()
     }
 
+    public func setWorkerModel(workerId: String, model: String?) {
+        guard let idx = officeWorkers.firstIndex(where: { $0.id == workerId }) else { return }
+        officeWorkers[idx].model = Self.sanitizedModel(model)
+        saveOfficeWorkers()
+    }
+
+    public func modelChoices(cli: String) -> [String] {
+        let key = cli.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let loaded = teamModels[key], !loaded.isEmpty {
+            return loaded
+        }
+        switch key {
+        case "claude":
+            return ["haiku", "sonnet", "opus"]
+        case "codex":
+            return ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"]
+        default: // "agy"
+            return [
+                "gemini-4-hydrogen-low",
+                "gemini-4-hydrogen-medium",
+                "gemini-4-hydrogen-high",
+                "claude-sonnet-5-5-low",
+                "claude-sonnet-5-5-medium",
+                "claude-sonnet-5-5-high",
+            ]
+        }
+    }
+
     public func systemPrompt(for worker: OfficeWorker, folderOverride: String? = nil) -> String {
         let rid = worker.roomId ?? selectedRoomId ?? officeRooms.first?.id
         let room = rid.flatMap { id in officeRooms.first(where: { $0.id == id }) }
@@ -2515,6 +2577,7 @@ extension LinkMonitor {
                 guard let self else { return }
                 if let parsedPanes {
                     self.teamPanes = parsedPanes
+                    self.refreshTmuxTeam()
                 }
                 if let parsedModels {
                     self.teamModels = parsedModels
@@ -2936,5 +2999,655 @@ extension LinkMonitor {
         terminalPollTask = nil
         deskStatsTask?.cancel()
         deskStatsTask = nil
+    }
+}
+
+// MARK: - Tmux team
+
+extension LinkMonitor {
+    public struct TmuxPaneSnapshot: Sendable {
+        public let hash: String
+        public let state: String
+        public let since: Date
+
+        public init(hash: String, state: String, since: Date) {
+            self.hash = hash
+            self.state = state
+            self.since = since
+        }
+    }
+
+    private struct PeerPresenceRecord: Decodable {
+        let id: String?
+        let name: String?
+        let pane: String?
+        let seen: Double?
+        let state: String?
+    }
+
+    private struct PeerTaskRecord: Decodable {
+        let toId: String?
+        let toName: String?
+        let status: String?
+        let at: Double?
+    }
+
+    nonisolated public static func buildTmuxTeam(
+        panes: [TeamPane],
+        linkHome: URL,
+        now: Date = Date(),
+        prevCache: [String: TmuxPaneSnapshot] = [:],
+        capturePane: ((String) -> String?)? = nil
+    ) -> (members: [TmuxMember], cache: [String: TmuxPaneSnapshot]) {
+        let peersDir = linkHome.appendingPathComponent("peers")
+        var peerByPane: [String: PeerPresenceRecord] = [:]
+        var peerByName: [String: PeerPresenceRecord] = [:]
+        if let files = try? FileManager.default.contentsOfDirectory(at: peersDir, includingPropertiesForKeys: nil) {
+            let dec = JSONDecoder()
+            for f in files where f.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: f),
+                      let rec = try? dec.decode(PeerPresenceRecord.self, from: data) else { continue }
+                if let p = rec.pane, !p.isEmpty { peerByPane[p] = rec }
+                if let n = rec.name, !n.isEmpty { peerByName[n] = rec }
+            }
+        }
+
+        let tasksDir = linkHome.appendingPathComponent("tasks")
+        var openTaskAtById: [String: Double] = [:]
+        var openTaskAtByName: [String: Double] = [:]
+        if let files = try? FileManager.default.contentsOfDirectory(at: tasksDir, includingPropertiesForKeys: nil) {
+            let dec = JSONDecoder()
+            for f in files where f.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: f),
+                      let rows = try? dec.decode([PeerTaskRecord].self, from: data) else { continue }
+                for r in rows {
+                    let st = (r.status ?? "open").lowercased()
+                    guard st != "done" && st != "failed" else { continue }
+                    let ts = r.at ?? (now.timeIntervalSince1970 * 1000.0)
+                    if let tid = r.toId, !tid.isEmpty {
+                        openTaskAtById[tid] = min(openTaskAtById[tid] ?? ts, ts)
+                    }
+                    if let tname = r.toName, !tname.isEmpty {
+                        openTaskAtByName[tname] = min(openTaskAtByName[tname] ?? ts, ts)
+                    }
+                }
+            }
+        }
+
+        let nowMs = now.timeIntervalSince1970 * 1000.0
+        var nextCache: [String: TmuxPaneSnapshot] = [:]
+        var result: [TmuxMember] = []
+
+        for tp in panes {
+            let roleLower = tp.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if roleLower == "radar" || roleLower == "room" { continue }
+
+            let peer = peerByPane[tp.pane] ?? peerByName[tp.name]
+            let prev = prevCache[tp.pane]
+            let peerAlive = peer?.seen.map { (nowMs - $0) <= 180_000 } ?? true
+            let hasOpenTask = (peer?.id.flatMap { openTaskAtById[$0] } ?? openTaskAtByName[tp.name]) != nil
+            let captured = capturePane?(tp.pane)
+
+            var nextHash = prev?.hash ?? ""
+            var state = "idle"
+
+            if let captured, !captured.isEmpty {
+                let parsed = Parsers.paneState(text: captured, prevHash: prev?.hash)
+                nextHash = parsed.hash
+                switch parsed.state {
+                case .waiting: state = "waiting"
+                case .working: state = "working"
+                case .idle: state = hasOpenTask ? "working" : "idle"
+                }
+            } else if let explicit = peer?.state?.lowercased(),
+                      ["working", "idle", "waiting", "offline"].contains(explicit) {
+                state = explicit
+            } else if !peerAlive {
+                state = "offline"
+            } else if hasOpenTask {
+                state = "working"
+            } else if captured != nil && (captured?.isEmpty == true) && peer == nil {
+                state = "offline"
+            } else {
+                state = "idle"
+            }
+
+            let since: Date
+            if let prev, prev.state == state {
+                since = prev.since
+            } else if state == "working",
+                      let taskMs = peer?.id.flatMap({ openTaskAtById[$0] }) ?? openTaskAtByName[tp.name] {
+                since = Date(timeIntervalSince1970: taskMs > 1e12 ? taskMs / 1000.0 : taskMs)
+            } else {
+                since = now
+            }
+
+            nextCache[tp.pane] = TmuxPaneSnapshot(hash: nextHash, state: state, since: since)
+            result.append(TmuxMember(
+                name: tp.name.isEmpty ? (peer?.name ?? tp.cli) : tp.name,
+                pane: tp.pane,
+                cli: tp.cli,
+                model: tp.model,
+                role: tp.role.isEmpty ? "worker" : tp.role,
+                state: state,
+                since: since
+            ))
+        }
+
+        let order: [String: Int] = ["waiting": 0, "working": 1, "idle": 2, "offline": 3]
+        result.sort { lhs, rhs in
+            if (lhs.role == "host") != (rhs.role == "host") { return lhs.role == "host" }
+            let lo = order[lhs.state] ?? 9
+            let ro = order[rhs.state] ?? 9
+            if lo != ro { return lo < ro }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        return (result, nextCache)
+    }
+
+    public func refreshTmuxTeam() {
+        guard !isRefreshingTmuxTeam else { return }
+        isRefreshingTmuxTeam = true
+        let panes = self.teamPanes
+        let linkHome = self.linkHome
+        let prevCache = self.tmuxPaneStateCache
+
+        Task.detached(priority: .utility) { [weak self] in
+            let built = Self.buildTmuxTeam(
+                panes: panes,
+                linkHome: linkHome,
+                now: Date(),
+                prevCache: prevCache,
+                capturePane: { pane in
+                    let res = Self.runTmuxDirect(["capture-pane", "-p", "-t", pane])
+                    return res.status == 0 ? res.output : nil
+                }
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.tmuxPaneStateCache = built.cache
+                self.tmuxTeam = built.members
+                self.isRefreshingTmuxTeam = false
+            }
+        }
+    }
+
+    public func tmuxSend(pane: String, text: String) {
+        sendToPane(pane, text: text, enter: true)
+    }
+
+    public func tmuxWatch(pane: String?) {
+        let trimmed = pane?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            deskVisible = false
+            closeTerminal()
+        } else {
+            deskVisible = true
+            openTerminal(pane: trimmed)
+        }
+    }
+
+    // MARK: - Chat commands
+
+    public enum WorkerChatCommand: Equatable, Sendable {
+        case clear
+        case compact
+        case model(String?)
+        case help
+        case cost
+        case usage
+        case status
+        case context
+        case export
+        case resume(String?)
+        case rename(String?)
+        case cd(String?)
+        case stop
+        case retry
+        case copy
+        case shell(String)
+        case passthrough(String)
+    }
+
+    public nonisolated static let supportedNativeCommandsSummary =
+        "/clear /compact /model /cost /usage /status /context /export /resume /rename /cd /stop /retry /copy /help !cmd"
+
+    public nonisolated static func parseWorkerCommand(_ text: String) -> WorkerChatCommand? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("!") {
+            let cmd = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .shell(cmd)
+        }
+
+        guard trimmed.hasPrefix("/") else { return nil }
+        let parts = trimmed.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+        let head = String(parts.first ?? "").lowercased()
+        let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+        switch head {
+        case "/clear":
+            return .clear
+        case "/compact":
+            return .compact
+        case "/model":
+            return .model(arg.isEmpty ? nil : arg)
+        case "/help":
+            return .help
+        case "/cost":
+            return .cost
+        case "/usage":
+            return .usage
+        case "/status":
+            return .status
+        case "/context":
+            return .context
+        case "/export":
+            return .export
+        case "/resume":
+            return .resume(arg.isEmpty ? nil : arg)
+        case "/rename":
+            return .rename(arg.isEmpty ? nil : arg)
+        case "/cd":
+            return .cd(arg.isEmpty ? nil : arg)
+        case "/stop":
+            return .stop
+        case "/retry":
+            return .retry
+        case "/copy":
+            return .copy
+        default:
+            return .passthrough(trimmed)
+        }
+    }
+
+    public func handleWorkerCommand(worker: OfficeWorker, text: String) async -> Bool {
+        guard let cmd = Self.parseWorkerCommand(text) else { return false }
+        guard let idx = officeWorkers.firstIndex(where: { $0.id == worker.id }) else { return true }
+
+        switch cmd {
+        case .clear:
+            clearOfficeChat(worker)
+            appendLocalOfficeNote("Started a fresh session (/clear).", to: worker)
+
+        case .compact:
+            let history = officeWorkers[idx].messages
+            guard !history.isEmpty else {
+                appendLocalOfficeNote("Nothing to compact yet.", to: worker)
+                return true
+            }
+            let recentLines = history.suffix(8).map { msg -> String in
+                let role = msg.isUser ? "User" : "Assistant"
+                let body = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let clipped = body.count > 240 ? String(body.prefix(240)) + "…" : body
+                return "\(role): \(clipped)"
+            }
+            let transcript = recentLines.joined(separator: "\n")
+            let compactPrompt = "Continue from this compacted summary of our conversation. Reply with a short 1-2 line summary of the current state:\n\n\(transcript)"
+
+            officeWorkers[idx].state = .working
+            saveOfficeWorkers()
+
+            let workerId = worker.id
+            let workerName = officeWorkers[idx].name
+            let cli = officeWorkers[idx].cli
+            let account = officeWorkers[idx].account
+            let workDir = officeWorkers[idx].workingDir
+            let workerModel = officeWorkers[idx].model
+            let sysPrompt = systemPrompt(for: officeWorkers[idx])
+            let accountsRoot = self.accountsRoot
+
+            let res = await Task.detached(priority: .userInitiated) {
+                Self.runStandaloneWorker(
+                    cli: cli,
+                    account: account,
+                    accountsRoot: accountsRoot,
+                    prompt: compactPrompt,
+                    workingDir: workDir,
+                    sessionId: nil,
+                    systemPrompt: sysPrompt,
+                    model: workerModel,
+                    workerId: workerId,
+                    workerName: workerName
+                )
+            }.value
+
+            if let i = officeWorkers.firstIndex(where: { $0.id == workerId }) {
+                officeWorkers[i].sessionId = (res.ok && !(res.sessionId ?? "").isEmpty) ? res.sessionId : nil
+                let summaryText = res.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                let note = summaryText.isEmpty ? "Compacted into a new session." : "Compacted into a new session:\n\(summaryText)"
+                officeWorkers[i].messages = [WorkerChatMessage(isUser: false, text: note)]
+                officeWorkers[i].state = .idle
+                saveOfficeWorkers()
+            }
+
+        case .model(let arg):
+            if let name = arg, !name.isEmpty {
+                if name.lowercased() == "default" {
+                    setWorkerModel(workerId: worker.id, model: nil)
+                    appendLocalOfficeNote("Model reset to default.", to: worker)
+                } else {
+                    setWorkerModel(workerId: worker.id, model: name)
+                    appendLocalOfficeNote("Model set to \(name).", to: worker)
+                }
+            } else {
+                let current = officeWorkers[idx].model ?? "default"
+                let choices = modelChoices(cli: officeWorkers[idx].cli).joined(separator: ", ")
+                appendLocalOfficeNote("Current model: \(current)\nAvailable (\(officeWorkers[idx].cli)): \(choices)\nUsage: /model <name>", to: worker)
+            }
+
+        case .cost, .usage:
+            let w = officeWorkers[idx]
+            let chars = w.messages.reduce(0) { $0 + $1.text.count }
+            let estTokens = chars > 0 ? max(1, chars / 4) : 0
+            let acct = accounts.first(where: {
+                $0.cli.lowercased() == w.cli.lowercased() && $0.account.lowercased() == w.account.lowercased()
+            }) ?? accounts.first(where: { $0.cli.lowercased() == w.cli.lowercased() })
+
+            if let acct, !acct.limits.isEmpty {
+                let limitsText = acct.limits.map { "\($0.name): \(Int($0.pct.rounded()))%" }.joined(separator: ", ")
+                appendLocalOfficeNote(
+                    "Usage (\(w.cli)/\(acct.account)): \(limitsText)\nChat estimate: ~\(estTokens) tokens (\(w.messages.count) messages)",
+                    to: worker
+                )
+            } else {
+                appendLocalOfficeNote(
+                    "Usage (\(w.cli)/\(w.account)): no account quota data loaded\nChat estimate: ~\(estTokens) tokens (\(w.messages.count) messages)",
+                    to: worker
+                )
+            }
+
+        case .status:
+            let w = officeWorkers[idx]
+            let modelStr = (w.model ?? "").isEmpty ? "default" : (w.model ?? "default")
+            let sidStr = (w.sessionId ?? "").isEmpty ? "none" : (w.sessionId ?? "none")
+            let runningStr = w.state == .working ? "yes (working)" : "no (\(w.state.rawValue))"
+            appendLocalOfficeNote(
+                "Status for \(w.name):\nCLI: \(w.cli) (\(w.account))\nModel: \(modelStr)\nFolder: \(w.workingDir)\nSession: \(sidStr)\nRunning: \(runningStr)",
+                to: worker
+            )
+
+        case .context:
+            let msgs = officeWorkers[idx].messages
+            let chars = msgs.reduce(0) { $0 + $1.text.count }
+            let estTokens = chars > 0 ? max(1, chars / 4) : 0
+            appendLocalOfficeNote(
+                "Context: \(msgs.count) messages, \(chars) chars (~\(estTokens) tokens)",
+                to: worker
+            )
+
+        case .export:
+            let w = officeWorkers[idx]
+            let rawName = w.name.lowercased().map { ch -> Character in
+                (ch.isLetter || ch.isNumber || ch == "-" || ch == "_") ? ch : "-"
+            }
+            let safeName = String(rawName).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            let fileName = "\(safeName.isEmpty ? "worker" : safeName)-chat.md"
+            let dest = homeDir.appendingPathComponent("Desktop").appendingPathComponent(fileName)
+            let body = w.messages.map { msg in
+                let who = msg.isUser ? "User" : w.name
+                return "## \(who)\n\n\(msg.text)\n"
+            }.joined(separator: "\n")
+            let md = "# \(w.name) (\(w.cli)) Chat\n\n\(body)"
+            do {
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try md.write(to: dest, atomically: true, encoding: .utf8)
+                appendLocalOfficeNote("Exported \(w.messages.count) messages to \(dest.path)", to: worker)
+            } catch {
+                appendLocalOfficeNote("Export failed: \(error.localizedDescription)", to: worker)
+            }
+
+        case .resume(let arg):
+            if let sid = arg, !sid.isEmpty {
+                officeWorkers[idx].sessionId = sid
+                saveOfficeWorkers()
+                appendLocalOfficeNote("Session set to \(sid) (next message will resume it).", to: worker)
+            } else if let sid = officeWorkers[idx].sessionId, !sid.isEmpty {
+                appendLocalOfficeNote("Active session: \(sid) (next message will resume it).", to: worker)
+            } else {
+                appendLocalOfficeNote("No previous sessionId stored. Send a message or use /resume <sessionId>.", to: worker)
+            }
+
+        case .rename(let arg):
+            guard let newName = arg, !newName.isEmpty else {
+                appendLocalOfficeNote("Usage: /rename <name>", to: worker)
+                return true
+            }
+            let oldName = officeWorkers[idx].name
+            officeWorkers[idx].name = newName
+            saveOfficeWorkers()
+            appendLocalOfficeNote("Renamed \(oldName) → \(newName).", to: worker)
+
+        case .cd(let arg):
+            guard let rawPath = arg, !rawPath.isEmpty else {
+                appendLocalOfficeNote("Current folder: \(officeWorkers[idx].workingDir)\nUsage: /cd <folder>", to: worker)
+                return true
+            }
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            let resolved: String
+            if expanded.hasPrefix("/") {
+                resolved = URL(fileURLWithPath: expanded).standardizedFileURL.path
+            } else {
+                resolved = URL(fileURLWithPath: officeWorkers[idx].workingDir)
+                    .appendingPathComponent(expanded)
+                    .standardizedFileURL.path
+            }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir), isDir.boolValue else {
+                appendLocalOfficeNote("Directory not found: \(resolved)", to: worker)
+                return true
+            }
+            officeWorkers[idx].workingDir = resolved
+            saveOfficeWorkers()
+            appendLocalOfficeNote("Folder set to \(resolved).", to: worker)
+
+        case .stop:
+            officeWorkers[idx].state = .idle
+            saveOfficeWorkers()
+            appendLocalOfficeNote("Stopped — worker state reset to idle.", to: worker)
+
+        case .retry:
+            guard let lastUser = officeWorkers[idx].messages.last(where: { $0.isUser }) else {
+                appendLocalOfficeNote("No previous user message to retry.", to: worker)
+                return true
+            }
+            sendOfficeMessage(lastUser.text, to: officeWorkers[idx])
+
+        case .copy:
+            guard let lastReply = officeWorkers[idx].messages.last(where: { !$0.isUser }) else {
+                appendLocalOfficeNote("No reply to copy yet.", to: worker)
+                return true
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(lastReply.text, forType: .string)
+            appendLocalOfficeNote("Copied last reply (\(lastReply.text.count) chars) to clipboard.", to: worker)
+
+        case .help:
+            appendLocalOfficeNote(
+                """
+                Native commands:
+                /clear — start a fresh session
+                /compact — compact recent messages into a new session
+                /model [name] — show or change worker model
+                /cost, /usage — show account quota & chat token estimate
+                /status — show CLI, model, folder, session & state
+                /context — show message & token estimate
+                /export — write chat to ~/Desktop/<worker>-chat.md
+                /resume [id] — show or set sessionId to resume
+                /rename <name> — rename worker
+                /cd <folder> — change worker folder
+                /stop — reset running worker state to idle
+                /retry — resend last user message
+                /copy — copy last reply to clipboard
+                /help — show this list
+                !<cmd> — run shell command in worker folder
+                Any other /x goes to the AI.
+                """,
+                to: worker
+            )
+
+        case .shell(let shellCmd):
+            if shellCmd.isEmpty {
+                appendLocalOfficeNote("Usage: !<command>", to: worker)
+                return true
+            }
+            let workerId = worker.id
+            let workDir = officeWorkers[idx].workingDir
+            officeWorkers[idx].messages.append(WorkerChatMessage(isUser: true, text: "!\(shellCmd)"))
+            officeWorkers[idx].state = .working
+            saveOfficeWorkers()
+
+            let output = await Task.detached(priority: .userInitiated) {
+                Self.runShellCommand(shellCmd, workingDir: workDir)
+            }.value
+
+            if let i = officeWorkers.firstIndex(where: { $0.id == workerId }) {
+                officeWorkers[i].messages.append(WorkerChatMessage(isUser: false, text: output))
+                officeWorkers[i].state = .idle
+                saveOfficeWorkers()
+            }
+
+        case .passthrough(let rawCommand):
+            let workerId = worker.id
+            let workerName = officeWorkers[idx].name
+            let cli = officeWorkers[idx].cli
+            let account = officeWorkers[idx].account
+            let workDir = officeWorkers[idx].workingDir
+            let prevSessionId = officeWorkers[idx].sessionId
+            let workerModel = officeWorkers[idx].model
+            let sysPrompt = systemPrompt(for: officeWorkers[idx])
+            let accountsRoot = self.accountsRoot
+
+            selectedOfficeWorkerId = workerId
+            officeWorkers[idx].messages.append(WorkerChatMessage(isUser: true, text: rawCommand))
+            officeWorkers[idx].state = .working
+            saveOfficeWorkers()
+
+            let res = await Task.detached(priority: .userInitiated) {
+                Self.runStandaloneWorker(
+                    cli: cli,
+                    account: account,
+                    accountsRoot: accountsRoot,
+                    prompt: rawCommand,
+                    workingDir: workDir,
+                    sessionId: prevSessionId,
+                    systemPrompt: sysPrompt,
+                    model: workerModel,
+                    workerId: workerId,
+                    workerName: workerName
+                )
+            }.value
+
+            if let i = officeWorkers.firstIndex(where: { $0.id == workerId }) {
+                if let sid = res.sessionId, !sid.isEmpty {
+                    officeWorkers[i].sessionId = sid
+                }
+                let lower = res.reply.lowercased()
+                let isUnknownReply = lower.contains("unknown command")
+                    || lower.contains("unknown slash command")
+                    || lower.contains("unrecognized command")
+                let finalReply = isUnknownReply
+                    ? "\(res.reply)\n\nSupported native commands: \(Self.supportedNativeCommandsSummary)"
+                    : res.reply
+                officeWorkers[i].messages.append(WorkerChatMessage(isUser: false, text: finalReply))
+                officeWorkers[i].state = res.ok ? .idle : .waiting
+                saveOfficeWorkers()
+            }
+        }
+
+        return true
+    }
+
+    public func tmuxCommand(pane: String, text: String) {
+        let trimmedPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPane.isEmpty, !clean.isEmpty else { return }
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            _ = Self.runTmuxDirect(["send-keys", "-t", trimmedPane, "-l", "--", clean])
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            _ = Self.runTmuxDirect(["send-keys", "-t", trimmedPane, "Enter"])
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let captured = Self.captureTmuxTerminal(pane: trimmedPane)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let captured, self.deskVisible, self.activeTerminalPane == trimmedPane {
+                    self.terminalText = captured
+                }
+            }
+        }
+    }
+
+    nonisolated public static func formatShellOutput(data: Data, exitCode: Int32, timedOut: Bool, maxBytes: Int = 4096) -> String {
+        let truncated = data.count > maxBytes
+        let slice = truncated ? data.prefix(maxBytes) : data[...]
+        var body = String(decoding: slice, as: UTF8.self).trimmingCharacters(in: .newlines)
+        if body.isEmpty {
+            body = "(no output)"
+        }
+        if truncated {
+            body += "\n… (truncated to \(maxBytes / 1024) KB)"
+        }
+        var block = "```\n\(body)\n```"
+        if timedOut {
+            block += "\nTimed out after 60 s"
+        } else if exitCode != 0 {
+            block += "\nExit \(exitCode)"
+        }
+        return block
+    }
+
+    nonisolated private static func runShellCommand(
+        _ command: String,
+        workingDir: String,
+        timeoutSeconds: TimeInterval = 60,
+        maxBytes: Int = 4096
+    ) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", command]
+
+        let dirPath = FileManager.default.fileExists(atPath: workingDir)
+            ? workingDir
+            : FileManager.default.homeDirectoryForCurrentUser.path
+        proc.currentDirectoryURL = URL(fileURLWithPath: dirPath)
+
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        proc.standardInput = FileHandle.nullDevice
+
+        let exitSem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in exitSem.signal() }
+
+        do {
+            try proc.run()
+        } catch {
+            return "```\nFailed to launch zsh: \(error.localizedDescription)\n```"
+        }
+
+        let box = DataBox()
+        let ioGroup = DispatchGroup()
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            box.data = pipe.fileHandleForReading.readDataToEndOfFile()
+            ioGroup.leave()
+        }
+
+        var timedOut = false
+        if exitSem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            timedOut = true
+            proc.terminate()
+            _ = exitSem.wait(timeout: .now() + 2.0)
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+            _ = ioGroup.wait(timeout: .now() + 1.0)
+        } else {
+            ioGroup.wait()
+        }
+
+        return formatShellOutput(data: box.data, exitCode: proc.terminationStatus, timedOut: timedOut, maxBytes: maxBytes)
     }
 }

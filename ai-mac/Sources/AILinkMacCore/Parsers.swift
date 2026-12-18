@@ -770,17 +770,36 @@ public enum Parsers {
 
     // MARK: - Boss office
 
-    public static func bossPlanPrompt(goal: String, folder: String, team: [OfficeWorker], maxWorkers: Int? = nil) -> String {
+    public static func bossPlanPrompt(
+        goal: String,
+        folder: String,
+        team: [OfficeWorker],
+        maxWorkers: Int? = nil,
+        usage: [UsageAccount] = []
+    ) -> String {
         let roster = team.isEmpty
             ? "(no team yet - new workers will be hired)"
             : team.map { "- \($0.name) (\($0.role), \($0.department), \($0.cli))" }.joined(separator: "\n")
         let limitLine = maxWorkers.map { "Team limit: at most \($0) workers.\n" } ?? ""
+        let usageLines: String
+        if usage.isEmpty {
+            usageLines = "- (unavailable)"
+        } else {
+            usageLines = usage.map { acc in
+                let parts = acc.limits.map { "\($0.name) \(Int($0.pct.rounded()))%" }
+                let summary = parts.isEmpty ? "ok" : parts.joined(separator: ", ")
+                return "\(acc.cli)/\(acc.account): \(summary)"
+            }.joined(separator: "\n")
+        }
         return """
         You are the boss of a small AI office. Break the goal below into 1 to 6 concrete tasks for your team.
         Goal: \(goal)
         Project folder: \(folder)
         \(limitLine)Current team:
         \(roster)
+        Usage now:
+        \(usageLines)
+        Do not give tasks to a cli whose limits are above 90% (or full); prefer the cli with most headroom; codex only for small tasks.
 
         Reply with ONLY JSON, no other text, exactly in this shape:
         {"brief":"<one-paragraph plan>","tasks":[{"title":"<short title>","detail":"<what to do>","dept":"ENG|DESIGN|QA|OPS|RESEARCH","cli":"claude|codex|agy"}]}
@@ -913,6 +932,8 @@ public enum Parsers {
         } else {
             reportTo = "the user"
         }
+        let helpTarget = (isBoss || cleanBoss.isEmpty) ? "the user" : "\(cleanBoss) or the user"
+        let insideAppRule = "You run inside the AI Link app. Your team is only the people listed here. Never use link_peers, link_tell, link_assign or other sessions outside the app; if you need help, say so to \(helpTarget)."
 
         let peers = Array(teammates.filter { $0.id != worker.id }.prefix(8))
         let clampedLimit = max(0, min(8, hireLimit))
@@ -933,11 +954,13 @@ public enum Parsers {
                 "Working folder: \(folderPath)",
                 "Teammates: \(teamText)",
                 "Report to: \(reportTo).",
+                insideAppRule,
                 "Rules: stay in the folder, keep answers short, say what you verified."
             ]
             if isBoss {
                 let names = kept.map(\.name)
                 let namesText = names.isEmpty ? "none" : names.joined(separator: ", ")
+                lines.append("Load the ai-link-boss skill. Call link_usage before assigning.")
                 lines.append("Only work with your floor's team (studio \(room)): \(namesText). Never assign to or message other link sessions (host, codex-*, agy-*, claude-* windows not in your team).")
                 lines.append(hireSentence)
             }

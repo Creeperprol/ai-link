@@ -65,12 +65,14 @@ struct BuildingHomeView: View {
         }
         rideFromFloor = floorNumber(for: selectedPlace)
         rideToFloor = destinationFloor
+        SoundFX.play(.whoosh)
         withAnimation(.easeIn(duration: 0.18)) { doorClosed = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             selectedPlace = place
             riding = true
             DispatchQueue.main.asyncAfter(deadline: .now() + min(0.8, 0.16 + Double(abs(destinationFloor - rideFromFloor)) * 0.08)) {
                 riding = false
+                SoundFX.play(.door)
                 path.append(place)
                 withAnimation(.easeOut(duration: 0.2)) { doorClosed = false }
             }
@@ -790,7 +792,7 @@ private struct StudioMiniSprite: View {
             if reduceMotion || state != .idle {
                 PixelSpriteView(kind: kind, state: state, pixelSize: 1.8)
             } else {
-                TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+                LiveTimeline(by: 0.25) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate + Double(index) * 1.4
                     let step = sin(t * 1.4) * 3.5
                     PixelSpriteView(kind: kind, state: state, pixelSize: 1.8)
@@ -844,7 +846,7 @@ private struct ElevatorShaftColumn: View {
             if reduceMotion {
                 Rectangle().fill(PixelTheme.crimson).frame(width: 8, height: 8)
             } else {
-                TimelineView(.periodic(from: .now, by: 0.35)) { context in
+                LiveTimeline(by: 0.35) { context in
                     Rectangle().fill(Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 2 == 0 ? PixelTheme.crimson : PixelTheme.surface)
                         .frame(width: 8, height: 8)
                 }
@@ -1053,7 +1055,7 @@ private struct SkyCloudStrip: View {
             if reduceMotion {
                 Canvas { ctx, size in drawSky(in: &ctx, size: size, time: 0) }
             } else {
-                TimelineView(.periodic(from: .now, by: 0.14)) { context in
+                LiveTimeline(by: 0.14) { context in
                     let t = context.date.timeIntervalSinceReferenceDate
                     Canvas { ctx, size in drawSky(in: &ctx, size: size, time: t) }
                 }
@@ -1087,7 +1089,7 @@ private struct RoofAntennaLed: View {
         if !isOnline || reduceMotion {
             ledSquare(lit: isOnline)
         } else {
-            TimelineView(.periodic(from: .now, by: 0.7)) { ctx in
+            LiveTimeline(by: 0.7) { ctx in
                 let on = Int(ctx.date.timeIntervalSinceReferenceDate / 0.7) % 2 == 0
                 ledSquare(lit: on)
             }
