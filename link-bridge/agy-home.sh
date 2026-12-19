@@ -40,7 +40,11 @@ if [[ ! -s $tok ]]; then
   if [[ -n $blob ]]; then
     (umask 077; printf %s "${blob#go-keyring-base64:}" | base64 -D > "$tok")
   else
-    echo "agy account '$acct' has no saved login: run HOME=$H agy to sign in" >&2
+    fb=$(security find-generic-password -s ai-account.agy-file -a "$acct" -w 2>/dev/null || true)
+    [[ -n $fb ]] && (umask 077; printf %s "$fb" | base64 -D > "$tok")
+    fu=$(security find-generic-password -s ai-account.agy-file-unified -a "$acct" -w 2>/dev/null || true)
+    [[ -n $fu ]] && (umask 077; printf %s "$fu" | base64 -D > "$H/.gemini/antigravity-cli/antigravity-oauth-token-unified")
+    [[ -s $tok || -n $fu ]] || echo "agy account '$acct' has no saved login: run HOME=$H agy to sign in" >&2
   fi
   unset blob
 fi

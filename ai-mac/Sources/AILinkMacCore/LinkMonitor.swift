@@ -1585,7 +1585,9 @@ public final class LinkMonitor: ObservableObject {
                 }
             }
         } else if cleanCli == "agy" {
-            _ = Self.runCommand("security", args: ["delete-generic-password", "-s", "ai-account.agy", "-a", account])
+            for svc in ["ai-account.agy", "ai-account.agy-unified", "ai-account.agy-file", "ai-account.agy-file-unified"] {
+                _ = Self.runCommand("security", args: ["delete-generic-password", "-s", svc, "-a", account])
+            }
             var agyList = Self.loadAgyAccountNames(linkHome: linkHome)
             agyList.removeAll { $0 == account }
             Self.saveAgyAccountNames(agyList, linkHome: linkHome)
