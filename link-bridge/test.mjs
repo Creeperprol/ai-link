@@ -2459,3 +2459,95 @@ test('gemini-agent: loop, DONE, no-block final, blocklist, approval, and output 
   assert.match(seen[1], /^REFUSED: sudo is blocked/)
   assert.match(seen[2], /^REFUSED: user approval required/)
 })
+
+test('team.mjs --account reaches launch command for add and start', async () => {
+  const { startCommand, main: teamMain } = await import('./team.mjs')
+  assert.match(startCommand('agy', 'gemini-4-hydrogen-low', 'agy-1', '/tmp', '2'), /^zsh -ic '.*agy 2 .*--model gemini-4-hydrogen-low/)
+  assert.match(startCommand('codex', 'gpt-5', 'codex-1', '/tmp', 'work'), /^zsh -ic '.*codex work .*-m gpt-5/)
+  assert.match(startCommand('claude', 'sonnet', 'claude-1', '/tmp', '2'), /^zsh -ic '.*claude 2 .*--model sonnet/)
+  assert.doesNotMatch(startCommand('agy', '', 'agy-1', '/tmp', 'main'), /^zsh -ic/)
+  assert.doesNotMatch(startCommand('agy', '', 'agy-1', '/tmp', 'default'), /^zsh -ic/)
+
+  const cmds = []
+  const fakeExec = (bin, args) => {
+    cmds.push([bin, ...args])
+    if (args[0] === 'list-panes') return '%1\thost\tclaude\t100\thost\t%1'
+    if (args[0] === 'split-window') return '%2'
+    if (args[0] === 'show-options') return '%1'
+    return ''
+  }
+  const addRes = await teamMain(['add', '--cli', 'agy', '--dir', os.homedir(), '--account', '2', '--session', 's:0'], { exec: fakeExec })
+  assert.equal(addRes.ok, true)
+  const splitCmd = cmds.find(c => c[1] === 'split-window')
+  assert.ok(splitCmd)
+  assert.match(splitCmd.at(-1), /agy 2/)
+})
+
+test('relay Hub multi-machine routing, isolation, /api/machines, and back-compat', async () => {
+  const { Hub } = await import('../ai-remote/cloud/worker.mjs')
+  const hub = new Hub()
+
+  const post = (p, body) => hub.fetch(new Request(`https://relay.test${p}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+  const get = p => hub.fetch(new Request(`https://relay.test${p}`, { method: 'GET' }))
+
+  // Machine A syncs first, then Machine B syncs more recently.
+  const syncA1 = await (await post('/agent/sync', {
+    mid: 'mid-a',
+    machine: 'AlphaMac',
+    peers: [{ id: 'pA1', name: 'claude-a', cli: 'claude', pane: '%1' }],
+    panes: { pA1: 'screen-A' },
+  })).json()
+  assert.deepEqual(syncA1.cmds, [])
+
+  const syncB1 = await (await post('/agent/sync', {
+    mid: 'mid-b',
+    machine: 'BetaMac',
+    peers: [{ id: 'pB1', name: 'agy-b', cli: 'agy', pane: '%2' }, { id: 'pB2', name: 'codex-b', cli: 'codex', pane: '%3' }],
+    panes: { pB1: 'screen-B' },
+  })).json()
+  assert.deepEqual(syncB1.cmds, [])
+
+  // /api/machines lists both sorted by machine name with peerCount & online.
+  const machines = await (await get('/api/machines')).json()
+  assert.deepEqual(machines, [
+    { mid: 'mid-a', machine: 'AlphaMac', online: true, peerCount: 1 },
+    { mid: 'mid-b', machine: 'BetaMac', online: true, peerCount: 2 },
+  ])
+
+  // status?machine=A vs B differ, and no-param returns most recent (B).
+  const stA = await (await get('/api/status?machine=mid-a')).json()
+  const stB = await (await get('/api/status?machine=mid-b')).json()
+  const stDefault = await (await get('/api/status')).json()
+  assert.equal(stA.mid, 'mid-a')
+  assert.equal(stA.peers[0].id, 'pA1')
+  assert.equal('machines' in stA, false)
+  assert.equal(stB.mid, 'mid-b')
+  assert.equal(stB.peers.length, 2)
+  assert.equal(stDefault.mid, 'mid-b')
+
+  // Queue prompt for B (via body.machine) and spawn for A (via query param).
+  assert.equal((await post('/api/prompt', { machine: 'mid-b', to: 'pB1', text: 'hi B' })).status, 200)
+  assert.equal((await post('/api/spawn?machine=mid-a', { cli: 'codex' })).status, 200)
+
+  // Command for B must NOT be delivered to A; A receives only its own spawn.
+  const syncA2 = await (await post('/agent/sync', { mid: 'mid-a', machine: 'AlphaMac', peers: [{ id: 'pA1', name: 'claude-a', cli: 'claude', pane: '%1' }] })).json()
+  assert.equal(syncA2.cmds.length, 1)
+  assert.equal(syncA2.cmds[0].type, 'spawn')
+  assert.equal(syncA2.cmds[0].cli, 'codex')
+
+  // B receives only its own prompt.
+  const syncB2 = await (await post('/agent/sync', { mid: 'mid-b', machine: 'BetaMac', peers: [{ id: 'pB1', name: 'agy-b', cli: 'agy', pane: '%2' }] })).json()
+  assert.equal(syncB2.cmds.length, 1)
+  assert.equal(syncB2.cmds[0].type, 'prompt')
+  assert.equal(syncB2.cmds[0].text, 'hi B')
+
+  // Pane lookup is scoped per machine.
+  const paneA = await (await get('/api/pane/pA1?machine=mid-a')).json()
+  assert.equal(paneA.output, 'screen-A')
+  const paneMissingOnB = await (await get('/api/pane/pA1?machine=mid-b')).json()
+  assert.equal(paneMissingOnB.output, 'Waiting for the Mac…')
+})

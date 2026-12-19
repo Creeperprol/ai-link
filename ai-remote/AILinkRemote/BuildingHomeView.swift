@@ -251,6 +251,38 @@ struct BuildingHomeView: View {
 
                     Spacer(minLength: 4)
 
+                    if client.machines.count > 1 {
+                        Menu {
+                            Section("OFFICE LOCATION") {
+                                ForEach(client.machines) { m in
+                                    Button {
+                                        client.selectMachine(m.mid)
+                                    } label: {
+                                        Label(
+                                            "\(m.machine) (\(m.peerCount))",
+                                            systemImage: m.online ? "circle.fill" : "circle"
+                                        )
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Rectangle()
+                                    .fill(client.machines.first(where: { $0.mid == client.selectedMid })?.online == false ? PixelTheme.textMuted : PixelTheme.mint)
+                                    .frame(width: 6, height: 6)
+                                    .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1))
+                                Text("MAC · \(client.selectedMachineName)")
+                                    .font(PixelTheme.mono(8, weight: .bold))
+                                    .foregroundStyle(PixelTheme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(PixelTheme.surface)
+                            .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1.5))
+                        }
+                    }
+
                     ViewStyleToggle()
 
                     Button { showTeamSheet = true } label: {
@@ -553,7 +585,7 @@ struct BuildingHomeView: View {
             PixelTheme.bg
 
             VStack(spacing: 2) {
-              Text("AI LINK · OFFICE")
+              Text("LINKOFFICE · HQ")
                 .font(PixelTheme.mono(8, weight: .heavy)).foregroundStyle(PixelTheme.textPrimary)
                 .frame(maxWidth: .infinity).padding(.vertical, 3).background(PixelTheme.coral)
                 .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1.5))

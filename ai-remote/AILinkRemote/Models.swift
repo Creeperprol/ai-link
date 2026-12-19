@@ -1,5 +1,13 @@
 import Foundation
 
+struct Machine: Codable, Identifiable, Equatable, Hashable {
+    let mid: String
+    let machine: String
+    let online: Bool
+    let peerCount: Int
+    var id: String { mid }
+}
+
 struct WatchdogStatus: Codable, Equatable, Hashable {
     let state: String
     let reason: String

@@ -20,6 +20,7 @@ export default {
 }
 
 const STALE_MS = 20000
+const PRUNE_MS = 10 * 60 * 1000
 const MAX_QUEUE = 50
 const MAX_FILE_SIZE = 20 * 1024 * 1024
 const MAX_CHUNK_SIZE = 1024 * 1024
@@ -45,12 +46,71 @@ const memoryStorage = () => {
 export class Hub {
   constructor(state = null) {
     this.storage = state?.storage || memoryStorage()
-    this.status = null // last sync from the Mac
-    this.updatedAt = 0
-    this.panes = new Map() // id -> { output, at }
-    this.watch = new Map() // id -> until (ms), set when the app opens a pane
-    this.queue = [] // commands waiting for the agent
+    this.statuses = new Map() // mid -> { ...status, seenAt, seenSeq }
+    this.panes = new Map() // mid -> Map<id, { output, at }>
+    this.watches = new Map() // mid -> Map<id, until (ms)>
+    this.queues = new Map() // mid -> commands waiting for that machine's agent
     this.seq = 0
+    this.syncSeq = 0
+  }
+
+  pruneMachines(now) {
+    for (const [mid, st] of this.statuses) {
+      if (now - (st?.seenAt || 0) > PRUNE_MS) {
+        this.statuses.delete(mid)
+        this.panes.delete(mid)
+        this.watches.delete(mid)
+        this.queues.delete(mid)
+      }
+    }
+  }
+
+  defaultMid(now) {
+    let bestOnline = null
+    let bestOnlineAt = -1
+    let bestOnlineSeq = -1
+    let bestAny = null
+    let bestAnyAt = -1
+    let bestAnySeq = -1
+    for (const [mid, st] of this.statuses) {
+      const seen = st?.seenAt || 0
+      const sseq = st?.seenSeq || 0
+      if (seen > bestAnyAt || (seen === bestAnyAt && sseq > bestAnySeq)) {
+        bestAnyAt = seen
+        bestAnySeq = sseq
+        bestAny = mid
+      }
+      if (now - seen < STALE_MS && (seen > bestOnlineAt || (seen === bestOnlineAt && sseq > bestOnlineSeq))) {
+        bestOnlineAt = seen
+        bestOnlineSeq = sseq
+        bestOnline = mid
+      }
+    }
+    return bestOnline ?? bestAny
+  }
+
+  resolveMid(url, body, now) {
+    const raw = String(url.searchParams.get('machine') || body?.machine || '').trim()
+    if (raw) return raw
+    return this.defaultMid(now)
+  }
+
+  panesOf(mid) {
+    let map = this.panes.get(mid)
+    if (!map) {
+      map = new Map()
+      this.panes.set(mid, map)
+    }
+    return map
+  }
+
+  watchesOf(mid) {
+    let map = this.watches.get(mid)
+    if (!map) {
+      map = new Map()
+      this.watches.set(mid, map)
+    }
+    return map
   }
 
   async deleteFileData(fid) {
@@ -68,9 +128,16 @@ export class Hub {
     }
   }
 
-  enqueue(cmd) {
-    if (this.queue.length >= MAX_QUEUE) this.queue.shift()
-    this.queue.push({ cid: ++this.seq, at: Date.now(), ...cmd })
+  enqueue(cmd, mid = null) {
+    // When no machine has synced yet, buffer under '' so the first /agent/sync receives it (single-machine back-compat).
+    const target = mid || this.defaultMid(Date.now()) || ''
+    let q = this.queues.get(target)
+    if (!q) {
+      q = []
+      this.queues.set(target, q)
+    }
+    if (q.length >= MAX_QUEUE) q.shift()
+    q.push({ cid: ++this.seq, at: Date.now(), ...cmd })
     return this.seq
   }
 
@@ -78,42 +145,83 @@ export class Hub {
     const url = new URL(req.url)
     const p = url.pathname
     const now = Date.now()
+    this.pruneMachines(now)
     await this.cleanupExpiredFiles(now)
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
 
     if (p === '/agent/sync' && req.method === 'POST') {
+      const mid = String(body.mid || body.machine || 'default').trim() || 'default'
+      const machine = String(body.machine || mid).trim() || mid
       const peers = Array.isArray(body.peers) ? body.peers : []
       const tasks = Array.isArray(body.tasks) ? body.tasks : []
       const rooms = Array.isArray(body.rooms) ? body.rooms : []
-      this.status = { machine: body.machine, mid: body.mid, httpPort: 0, peers, tasks, usage: body.usage || null, rooms, boss: Array.isArray(body.boss) ? body.boss : [], studios: Array.isArray(body.studios) ? body.studios : [], team: Array.isArray(body.team) ? body.team : [], teamModels: body.teamModels && typeof body.teamModels === 'object' ? body.teamModels : {}, files: Array.isArray(body.files) ? body.files : [] }
-      this.updatedAt = now
-      for (const [id, output] of Object.entries(body.panes || {})) this.panes.set(id, { output: id.endsWith('-preview') ? String(output).slice(0, 300000) : String(output).slice(-20000), at: now })
+      this.statuses.set(mid, {
+        machine,
+        mid,
+        httpPort: 0,
+        peers,
+        tasks,
+        usage: body.usage || null,
+        rooms,
+        boss: Array.isArray(body.boss) ? body.boss : [],
+        studios: Array.isArray(body.studios) ? body.studios : [],
+        team: Array.isArray(body.team) ? body.team : [],
+        teamModels: body.teamModels && typeof body.teamModels === 'object' ? body.teamModels : {},
+        files: Array.isArray(body.files) ? body.files : [],
+        seenAt: now,
+        seenSeq: ++this.syncSeq,
+      })
+      const mPanes = this.panesOf(mid)
+      const mWatch = this.watchesOf(mid)
+      for (const [id, output] of Object.entries(body.panes || {})) {
+        mPanes.set(id, { output: id.endsWith('-preview') ? String(output).slice(0, 300000) : String(output).slice(-20000), at: now })
+      }
       const liveIds = new Set(peers.map(x => x.id))
       const taskIds = new Set(tasks.map(x => x.id))
-      for (const [id, until] of this.watch) if (until <= now) this.watch.delete(id)
-      for (const [id, v] of this.panes) {
-        if (now - v.at > 600_000) { this.panes.delete(id); continue }
+      for (const [id, until] of mWatch) if (until <= now) mWatch.delete(id)
+      for (const [id, v] of mPanes) {
+        if (now - v.at > 600_000) { mPanes.delete(id); continue }
         const prev = id.match(/^task-(.+)-preview$/)
-        if (prev) { if (!taskIds.has(prev[1])) this.panes.delete(id); continue }
+        if (prev) { if (!taskIds.has(prev[1])) mPanes.delete(id); continue }
         const base = id.replace(/-chat-(last|\d+)$/, '')
-        if (!liveIds.has(base)) this.panes.delete(id)
+        if (!liveIds.has(base)) mPanes.delete(id)
       }
-      const cmds = this.queue
-      this.queue = []
-      const watch = [...this.watch].map(([id]) => id)
+      const pending = this.queues.get('') || []
+      const own = this.queues.get(mid) || []
+      const cmds = pending.length ? [...pending, ...own] : own
+      this.queues.set('', [])
+      this.queues.set(mid, [])
+      const watch = [...mWatch].map(([id]) => id)
       return J({ cmds, watch })
     }
 
-    if (p === '/api/status') {
-      if (!this.status) return J({ error: 'agent offline' }, 503)
-      const fresh = now - this.updatedAt < STALE_MS
-      return J({ ...this.status, updatedAt: this.updatedAt, agentOnline: fresh }, fresh ? 200 : 503)
+    if (p === '/api/machines' && req.method === 'GET') {
+      const list = [...this.statuses.values()]
+        .map(st => ({
+          mid: st.mid,
+          machine: st.machine,
+          online: now - (st.seenAt || 0) < STALE_MS,
+          peerCount: Array.isArray(st.peers) ? st.peers.length : 0,
+        }))
+        .sort((a, b) => String(a.machine).localeCompare(String(b.machine)) || String(a.mid).localeCompare(String(b.mid)))
+      return J(list)
     }
+
+    if (p === '/api/status') {
+      const mid = this.resolveMid(url, body, now)
+      const st = mid ? this.statuses.get(mid) : null
+      if (!st) return J({ error: 'agent offline' }, 503)
+      const fresh = now - (st.seenAt || 0) < STALE_MS
+      const { seenAt, seenSeq: _seenSeq, ...payload } = st
+      return J({ ...payload, updatedAt: seenAt, agentOnline: fresh }, fresh ? 200 : 503)
+    }
+
+    const targetMid = this.resolveMid(url, body, now)
 
     if (p === '/api/prompt' && req.method === 'POST') {
       const text = String(body.text || '').slice(0, 8000)
       if (!text) return J({ error: 'empty' }, 400)
-      this.enqueue({ type: 'prompt', to: String(body.to || 'all'), text, kind: String(body.kind || 'raw') })
+      this.enqueue({ type: 'prompt', to: String(body.to || 'all'), text, kind: String(body.kind || 'raw') }, targetMid)
       return J({ ok: true, delivered: [{ id: String(body.to || 'all'), name: 'queued', via: 'cloud' }] })
     }
 
@@ -122,25 +230,25 @@ export class Hub {
       const text = String(body.text || '').slice(0, 6000)
       if (!text.trim()) return J({ error: 'empty' }, 400)
       const tid = `t${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`
-      this.enqueue({ type: 'task', tid, text, to: String(body.to || 'auto'), cli: String(body.cli || 'claude') })
+      this.enqueue({ type: 'task', tid, text, to: String(body.to || 'auto'), cli: String(body.cli || 'claude') }, targetMid)
       return J({ ok: true, id: tid })
     }
 
     // A finished task's picture, pushed by the Mac.
     let pm = p.match(/^\/api\/preview\/([\w-]+)$/)
     if (pm) {
-      const item = this.panes.get(`task-${pm[1]}-preview`)
+      const item = targetMid ? this.panesOf(targetMid).get(`task-${pm[1]}-preview`) : null
       return item ? J({ id: pm[1], data: item.output }) : J({ error: 'no preview yet' }, 404)
     }
 
     let m = p.match(/^\/api\/nudge\/([\w-]+)$/)
     if (m && req.method === 'POST') {
-      this.enqueue({ type: 'nudge', to: m[1], action: String(body.action || '') })
+      this.enqueue({ type: 'nudge', to: m[1], action: String(body.action || '') }, targetMid)
       return J({ ok: true })
     }
 
     if (p === '/api/spawn' && req.method === 'POST') {
-      this.enqueue({ type: 'spawn', cli: String(body.cli || 'claude') })
+      this.enqueue({ type: 'spawn', cli: String(body.cli || 'claude') }, targetMid)
       return J({ ok: true })
     }
 
@@ -157,7 +265,7 @@ export class Hub {
       if (action === 'say' && (!room || !text)) return J({ error: 'room and text required' }, 400)
       if (action === 'stop' && !room) return J({ error: 'room required' }, 400)
       const id = `r${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`
-      this.enqueue({ kind: 'room', type: 'room', id, action, room, text, topic, mode, panes, rounds })
+      this.enqueue({ kind: 'room', type: 'room', id, action, room, text, topic, mode, panes, rounds }, targetMid)
       return J({ ok: true, id })
     }
 
@@ -167,7 +275,7 @@ export class Hub {
       const roomId = String(body.roomId || '').trim().slice(0, 128)
       if (action !== 'goal') return J({ error: 'invalid action' }, 400)
       if (!goal) return J({ error: 'empty goal' }, 400)
-      this.enqueue({ kind: 'boss', type: 'boss', action: 'goal', goal, ...(roomId ? { roomId } : {}) })
+      this.enqueue({ kind: 'boss', type: 'boss', action: 'goal', goal, ...(roomId ? { roomId } : {}) }, targetMid)
       return J({ ok: true })
     }
 
@@ -199,7 +307,7 @@ export class Hub {
           }
         }
       } else return J({ error: 'invalid action' }, 400)
-      this.enqueue({ kind: 'studio', type: 'studio', ...cmd })
+      this.enqueue({ kind: 'studio', type: 'studio', ...cmd }, targetMid)
       return J({ ok: true })
     }
 
@@ -214,7 +322,7 @@ export class Hub {
       if (action === 'remove' && !cmd.pane) return J({ error: 'pane required' }, 400)
       if (action === 'add' && !cmd.cli) return J({ error: 'cli required' }, 400)
       if (action === 'start' && cmd.workers && (!/^\d+$/.test(cmd.workers) || Number(cmd.workers) < 1 || Number(cmd.workers) > 8)) return J({ error: 'invalid workers' }, 400)
-      this.enqueue({ kind: 'team', type: 'team', ...cmd })
+      this.enqueue({ kind: 'team', type: 'team', ...cmd }, targetMid)
       return J({ ok: true })
     }
 
@@ -229,7 +337,7 @@ export class Hub {
       const target = { kind, ...(rawTarget.id ? { id: String(rawTarget.id).slice(0, 128) } : {}) }
       const note = String(body.note || '').trim().slice(0, 500)
       const fid = `f${now.toString(36)}${Math.random().toString(36).slice(2, 7)}`
-      await this.storage.put(`filemeta:${fid}`, { fid, name, size, target, note, createdAt: now })
+      await this.storage.put(`filemeta:${fid}`, { fid, name, size, target, note, mid: targetMid || null, createdAt: now })
       return J({ fid })
     }
 
@@ -240,7 +348,9 @@ export class Hub {
       if (!meta) return J({ error: 'file not found' }, 404)
       const chunks = Number(body.chunks)
       if (!Number.isInteger(chunks) || chunks < 0 || chunks > 100) return J({ error: 'invalid chunks' }, 400)
-      this.enqueue({ kind: 'file', type: 'file', fid, name: meta.name, size: meta.size, chunks, target: meta.target, note: meta.note })
+      const explicitMid = String(url.searchParams.get('machine') || body?.machine || '').trim()
+      const fileMid = explicitMid || meta.mid || targetMid
+      this.enqueue({ kind: 'file', type: 'file', fid, name: meta.name, size: meta.size, chunks, target: meta.target, note: meta.note }, fileMid)
       return J({ ok: true, fid })
     }
 
@@ -270,9 +380,10 @@ export class Hub {
 
     m = p.match(/^\/api\/pane\/([\w-]+)$/)
     if (m) {
-      this.watch.set(m[1], now + 30000)
-      const peer = this.status?.peers?.find(x => x.id === m[1])
-      const pane = this.panes.get(m[1])
+      if (targetMid) this.watchesOf(targetMid).set(m[1], now + 30000)
+      const st = targetMid ? this.statuses.get(targetMid) : null
+      const peer = st?.peers?.find(x => x.id === m[1])
+      const pane = targetMid ? this.panesOf(targetMid).get(m[1]) : null
       return J({ id: m[1], name: peer?.name || '', pane: peer?.pane || '', output: pane ? pane.output : 'Waiting for the Mac…' })
     }
 

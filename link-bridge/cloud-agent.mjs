@@ -557,6 +557,7 @@ async function main() {
   const cfg = JSON.parse(fs.readFileSync(process.env.LINK_CLOUD_CONFIG || path.join(HOME, 'cloud.json'), 'utf8'))
   const BASE = String(cfg.url).replace(/\/+$/, '')
   const MID = (() => {
+    if (typeof cfg.mid === 'string' && cfg.mid.trim()) return cfg.mid.trim()
     const f = path.join(HOME, 'lan-id')
     const j = readJson(f)
     if (typeof j === 'string' && j) return j
@@ -567,7 +568,7 @@ async function main() {
 
   let watch = []
   let failures = 0
-  console.log(`link cloud-agent: ${MACHINE} -> ${BASE}`)
+  console.log(`link cloud-agent: ${MACHINE} (${MID}) -> ${BASE}`)
   for (;;) {
     try {
       const peers = await withLive(localPeers())

@@ -12,6 +12,20 @@ final class AILinkClient: ObservableObject {
     }
 
     @Published var status: StatusResponse?
+    @Published var machines: [Machine] = []
+    @Published var selectedMid: String? {
+        didSet {
+            if let mid = selectedMid, !mid.isEmpty {
+                UserDefaults.standard.set(mid, forKey: "ailink_selected_mid")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ailink_selected_mid")
+            }
+            if oldValue != selectedMid {
+                lastStatusSig = 0
+                status = nil
+            }
+        }
+    }
     @Published var isConnected = false
     @Published var lastError: String?
     @Published var lastDeliveryMessage: String?
@@ -48,6 +62,21 @@ final class AILinkClient: ObservableObject {
             self.apiKey = UserDefaults.standard.string(forKey: "ailink_api_key") ?? ""
         }
         self.customNames = UserDefaults.standard.dictionary(forKey: "ailink_custom_names") as? [String: String] ?? [:]
+        let savedMid = UserDefaults.standard.string(forKey: "ailink_selected_mid")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selectedMid = (savedMid?.isEmpty == false) ? savedMid : nil
+    }
+
+    var selectedMachineName: String {
+        if let mid = selectedMid, let match = machines.first(where: { $0.mid == mid }) {
+            return match.machine
+        }
+        return status?.machine ?? "Mac"
+    }
+
+    func selectMachine(_ mid: String) {
+        guard selectedMid != mid else { return }
+        selectedMid = mid
+        Task { await fetchStatus() }
     }
 
     /// Handles ailink://pair?url=...&key=... so a phone can be set up by tapping one link.
@@ -134,10 +163,10 @@ final class AILinkClient: ObservableObject {
     }
 
     private var lastStatusSig: Int = 0
-    private static func statusSignature(_ data: Data) -> Int {
+    private static func statusSignature(_ data: Data, selectedMid: String?) -> Int {
         var text = String(decoding: data, as: UTF8.self)
         if let r = text.range(of: #""updatedAt":[0-9.eE+-]+"#, options: .regularExpression) { text.removeSubrange(r) }
-        return text.hashValue
+        return "\(selectedMid ?? "")|\(text)".hashValue
     }
 
     func startPolling() {
@@ -161,9 +190,19 @@ final class AILinkClient: ObservableObject {
         pollTask = nil
     }
 
-    private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
+    private func makeRequest(path: String, method: String = "GET", body: Data? = nil, includeMachine: Bool = true) throws -> URLRequest {
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)\(path)") else {
+        guard var components = URLComponents(string: "\(base)\(path)") else {
+            throw URLError(.badURL)
+        }
+        if includeMachine, let mid = selectedMid?.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty {
+            var items = components.queryItems ?? []
+            if !items.contains(where: { $0.name == "machine" }) {
+                items.append(URLQueryItem(name: "machine", value: mid))
+            }
+            components.queryItems = items
+        }
+        guard let url = components.url else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: url, timeoutInterval: 10)
@@ -174,6 +213,26 @@ final class AILinkClient: ObservableObject {
             req.httpBody = body
         }
         return req
+    }
+
+    func fetchMachines() async {
+        do {
+            let req = try makeRequest(path: "/api/machines", includeMachine: false)
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { return }
+            if http.statusCode == 404 {
+                if !machines.isEmpty { machines = [] }
+                return
+            }
+            guard http.statusCode == 200 else { return }
+            let list = try JSONDecoder().decode([Machine].self, from: data)
+            if list != machines { machines = list }
+            if let mid = selectedMid, !list.isEmpty, !list.contains(where: { $0.mid == mid }) {
+                selectedMid = list.first(where: \.online)?.mid ?? list.first?.mid
+            }
+        } catch {
+            // Keep existing machines list on transient poll failure.
+        }
     }
 
     func fetchStatus() async {
@@ -189,6 +248,7 @@ final class AILinkClient: ObservableObject {
             return
         }
         do {
+            await fetchMachines()
             let req = try makeRequest(path: "/api/status")
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
@@ -199,7 +259,7 @@ final class AILinkClient: ObservableObject {
             }
             // Speed: skip decoding and re-drawing the whole app when nothing changed
             // (the relay bumps updatedAt on every heartbeat, so ignore that field).
-            let sig = Self.statusSignature(data)
+            let sig = Self.statusSignature(data, selectedMid: selectedMid)
             if sig == lastStatusSig, status != nil {
                 if !isConnected { isConnected = true }
                 if lastError != nil { lastError = nil }
