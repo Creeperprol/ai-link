@@ -9,14 +9,14 @@ export const CONFIG = {
   pollMs: 300,
   stablePolls: 2,
   selectors: {
-    input: 'rich-textarea div[contenteditable="true"], div.ql-editor[contenteditable="true"], rich-textarea textarea',
+    input: 'div[role="textbox"][contenteditable="true"], rich-textarea div[contenteditable="true"], div.ql-editor[contenteditable="true"], rich-textarea textarea',
     sendButton: 'button.send-button, button[aria-label*="Send" i], button[data-test-id="send-button"]',
     stopButton: 'button[aria-label*="Stop" i], button.stop-button, mat-icon[data-mat-icon-name="stop"]',
     response: 'model-response message-content, model-response .markdown, message-content',
     newChat: 'button[aria-label*="New chat" i], a[aria-label*="New chat" i], [data-test-id="new-chat-button"]',
     modePicker: 'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, button[aria-label*="model" i], button[aria-label*="mode" i]',
     modeMenuItem: '[role="menuitem"], [role="option"], mat-option, button.mat-mdc-menu-item',
-    signInMarker: 'a[href*="accounts.google.com"], button[aria-label*="Sign in" i]',
+    signInMarker: 'a[href*="ServiceLogin"], a[href*="/signin"], a[aria-label="Sign in"], button[aria-label="Sign in"]',
   },
   modelLabels: {
     fast: ['Fast', 'Flash', '2.0 Flash', '2.5 Flash'],

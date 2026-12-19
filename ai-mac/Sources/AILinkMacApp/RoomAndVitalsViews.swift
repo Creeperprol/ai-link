@@ -1109,7 +1109,7 @@ public struct VitalsView: View {
         let w = size.width
         let h = size.height
         let floorY = h * 0.82
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0xDAD5E8)))
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(PixelTheme.adaptive(light: 0xDAD5E8, dark: 0x221C36)))
 
         // Cool ceiling duct and repeating vents.
         context.fill(Path(CGRect(x: 0, y: 0, width: w, height: 18)), with: .color(PixelTheme.border))

@@ -90,7 +90,14 @@ function chooseSession(requested, exec = run) {
   return `${all[0]}:0`
 }
 
-function startCommand(cli, model, name, dir) {
+function startCommand(cli, model, name, dir, account = '') {
+  const acct = account && account !== 'main' && account !== 'default' ? safe(account, 'account') : ''
+  if (acct) {
+    const safeDir = String(dir).replace(/'/g, `'\\''`)
+    if (cli === 'claude') return `zsh -ic 'LINK_CLI=claude LINK_NAME=${name} claude ${acct}${model ? ` --model ${model}` : ''}'`
+    if (cli === 'codex') return `zsh -ic 'LINK_CLI=codex LINK_NAME=${name} codex ${acct} --dangerously-bypass-approvals-and-sandbox -C '"'"'${safeDir}'"'"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""${model ? ` -m ${model}` : ''}'`
+    return `zsh -ic 'LINK_CLI=agy LINK_NAME=${name} agy ${acct} --dangerously-skip-permissions${model ? ` --model ${model}` : ''}'`
+  }
   if (cli === 'claude') return `env -u TMUX -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_SESSION_ATTENDED -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_ENTRYPOINT -u AI_AGENT COLORTERM=truecolor LINK_CLI=claude LINK_NAME=${name} claude${model ? ` --model ${model}` : ''}`
   if (cli === 'codex') return `codex --dangerously-bypass-approvals-and-sandbox -C '${dir}' -c 'mcp_servers.link.env.LINK_NAME="${name}"' -c "mcp_servers.link.env.LINK_PANE=\"\$TMUX_PANE\""${model ? ` -m ${model}` : ''}`
   return `LINK_CLI=agy LINK_NAME=${name} agy --dangerously-skip-permissions${model ? ` --model ${model}` : ''}`
@@ -210,8 +217,9 @@ function startTeam({ session, dir, hostModel = 'sonnet', workers }, exec = run) 
     const cli = w.cli
     if (!['agy', 'codex', 'claude'].includes(cli)) throw new Error('invalid worker cli')
     const model = w.model ? safe(w.model, 'model') : ''
+    const account = w.account ? safe(w.account, 'account') : ''
     const name = safe(w.name || nextName(cli, panes), 'name')
-    exec('tmux', ['split-window', '-d', '-t', `${session}:0`, '-c', dir, startCommand(cli, model, name, dir)])
+    exec('tmux', ['split-window', '-d', '-t', `${session}:0`, '-c', dir, startCommand(cli, model, name, dir, account)])
     panes = [...panes, { name }]
     tiled(`${session}:0`, exec)
   }
@@ -303,10 +311,11 @@ async function main(argv = process.argv.slice(2), { exec = run, home = HOME } = 
     if (action === 'add') {
       const cli = arg(argv, '--cli'); if (!['agy', 'codex', 'claude'].includes(cli)) throw new Error('invalid cli')
       const model = arg(argv, '--model') ? safe(arg(argv, '--model'), 'model') : ''
+      const account = arg(argv, '--account') ? safe(arg(argv, '--account'), 'account') : ''
       const target = chooseSession(arg(argv, '--session'), exec)
       const dir = path.resolve(arg(argv, '--dir', HOME)); if (!fs.existsSync(dir)) throw new Error(`no such folder: ${dir}`)
       const panes = tmuxPanes(target, exec); const name = safe(arg(argv, '--name', nextName(cli, panes)), 'name')
-      const pane = exec('tmux', ['split-window', '-d', '-t', target, '-c', dir, '-P', '-F', '#{pane_id}', startCommand(cli, model, name, dir)])
+      const pane = exec('tmux', ['split-window', '-d', '-t', target, '-c', dir, '-P', '-F', '#{pane_id}', startCommand(cli, model, name, dir, account)])
       tiled(target, exec)
       return { ok: true, pane, name }
     }
@@ -324,11 +333,12 @@ async function main(argv = process.argv.slice(2), { exec = run, home = HOME } = 
       const dir = path.resolve(arg(argv, '--dir', HOME)); if (!fs.existsSync(dir)) throw new Error(`no such folder: ${dir}`)
       // --model is for the workers; the host is Claude (--host-model, default sonnet).
       const hostModel = safe(arg(argv, '--host-model', 'sonnet'), 'model')
+      const account = arg(argv, '--account') ? safe(arg(argv, '--account'), 'account') : ''
       const workers = []
       for (let i = 1; i <= n; i++) {
         const cli = mix === 'mix' ? (i % 2 ? 'codex' : 'agy') : mix
         const model = arg(argv, '--model') ? safe(arg(argv, '--model'), 'model') : ''
-        workers.push({ cli, model })
+        workers.push({ cli, model, account })
       }
       return startTeam({ session, dir, hostModel, workers }, exec)
     }

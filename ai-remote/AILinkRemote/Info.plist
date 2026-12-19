@@ -7,7 +7,7 @@
 	<key>AILinkCloudKey</key>
 	<string>$(AILINK_CLOUD_KEY)</string>
 	<key>CFBundleDisplayName</key>
-	<string>AI Remote</string>
+	<string>LinkOffice Remote</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -27,6 +27,6 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connects to your local AI Link LAN server to monitor and control terminal sessions.</string>
+	<string>Connects to your local LinkOffice LAN server to monitor and control terminal sessions.</string>
 </dict>
 </plist>

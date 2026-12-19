@@ -23,6 +23,7 @@ public struct AppSettingsView: View {
         NotificationProvider(id: "agy", name: "Antigravity · agy", logo: "antigravity.png")
     ]
 
+    @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
     @State private var selectedTab: Tab
     @State private var sounds: [String: String] = AppSettingsView.loadSounds()
     @State private var statusMessage = ""
@@ -68,6 +69,39 @@ public struct AppSettingsView: View {
             if selectedTab == .notifications {
                 PixelCard(borderColor: PixelTheme.border, backgroundColor: PixelTheme.bg, padding: 10) {
                     VStack(alignment: .leading, spacing: 9) {
+                        Text("APPEARANCE")
+                            .font(PixelTheme.mono(11, weight: .heavy))
+                            .tracking(0.7)
+                            .foregroundStyle(PixelTheme.textPrimary)
+
+                        Rectangle().fill(PixelTheme.border).frame(height: 2)
+
+                        HStack(spacing: 8) {
+                            Text("Theme")
+                                .font(PixelTheme.mono(10, weight: .bold))
+                                .foregroundStyle(PixelTheme.textPrimary)
+                                .frame(width: 128, alignment: .leading)
+
+                            Picker("Appearance", selection: $appearanceRaw) {
+                                ForEach(AppAppearance.allCases) { option in
+                                    Text(option.label).tag(option.rawValue)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .onChange(of: appearanceRaw) { _, newValue in
+                                (AppAppearance(rawValue: newValue) ?? .system).applyToApp()
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        .background(PixelTheme.surface)
+                        .overlay(Rectangle().strokeBorder(PixelTheme.border.opacity(0.6), lineWidth: 1))
+                    }
+                }
+
+                PixelCard(borderColor: PixelTheme.border, backgroundColor: PixelTheme.bg, padding: 10) {
+                    VStack(alignment: .leading, spacing: 9) {
                         Text("NOTIFICATIONS")
                             .font(PixelTheme.mono(11, weight: .heavy))
                             .tracking(0.7)
@@ -96,8 +130,8 @@ public struct AppSettingsView: View {
         .frame(
             minWidth: 540,
             idealWidth: 580,
-            minHeight: selectedTab == .team ? 520 : 320,
-            idealHeight: selectedTab == .team ? 600 : 360
+            minHeight: selectedTab == .team ? 520 : 410,
+            idealHeight: selectedTab == .team ? 600 : 450
         )
         .background(PixelTheme.bg)
     }
@@ -132,7 +166,7 @@ public struct AppSettingsView: View {
             } label: {
                 Image(systemName: "play.fill")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(PixelTheme.textPrimary)
+                    .foregroundStyle(PixelTheme.ink)
                     .frame(width: 26, height: 24)
                     .background(PixelTheme.gold)
                     .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1.5))
@@ -144,7 +178,7 @@ public struct AppSettingsView: View {
                 sendTest(provider.id)
             }
             .font(PixelTheme.mono(9, weight: .bold))
-            .foregroundStyle(PixelTheme.textPrimary)
+            .foregroundStyle(PixelTheme.ink)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(PixelTheme.mint)

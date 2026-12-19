@@ -684,7 +684,6 @@ final class WalkController: ObservableObject {
         walkTarget = nil
         isMoving = false
         stopLoop()
-        Sfx.play(.click)
         onOpenElevator?()
     }
 

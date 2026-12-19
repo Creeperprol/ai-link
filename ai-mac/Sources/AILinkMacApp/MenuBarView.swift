@@ -8,6 +8,11 @@ public struct MenuBarView: View {
     public let onOpenAccounts: () -> Void
 
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
+
+    private var selectedAppearance: AppAppearance {
+        AppAppearance(rawValue: appearanceRaw) ?? .system
+    }
 
     public init(
         monitor: LinkMonitor,
@@ -35,13 +40,13 @@ public struct MenuBarView: View {
         .padding(12)
         .frame(width: 300)
         .background(PixelTheme.bg)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(selectedAppearance.colorScheme)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             PixelIcon(kind: .room, color: PixelTheme.textPrimary, pixelSize: 2)
-            Text("AI LINK HQ")
+            Text("LINKOFFICE")
                 .font(PixelTheme.mono(12, weight: .bold))
                 .foregroundStyle(PixelTheme.textPrimary)
 

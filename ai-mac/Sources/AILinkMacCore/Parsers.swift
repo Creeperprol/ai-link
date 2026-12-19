@@ -933,7 +933,7 @@ public enum Parsers {
             reportTo = "the user"
         }
         let helpTarget = (isBoss || cleanBoss.isEmpty) ? "the user" : "\(cleanBoss) or the user"
-        let insideAppRule = "You run inside the AI Link app. Your team is only the people listed here. Never use link_peers, link_tell, link_assign or other sessions outside the app; if you need help, say so to \(helpTarget)."
+        let insideAppRule = "You run inside the LinkOffice app. Your team is only the people listed here. Never use link_peers, link_tell, link_assign or other sessions outside the app; if you need help, say so to \(helpTarget)."
 
         let peers = Array(teammates.filter { $0.id != worker.id }.prefix(8))
         let clampedLimit = max(0, min(8, hireLimit))
@@ -949,7 +949,7 @@ public enum Parsers {
             let entries = kept.map { "\($0.name) – \($0.role) – \($0.department)" }
             let teamText = entries.isEmpty ? "none" : entries.joined(separator: "; ")
             var lines = [
-                "You are \(worker.name), \(worker.role) in the \(deptLabel) department of the AI Link office, studio \(room).",
+                "You are \(worker.name), \(worker.role) in the \(deptLabel) department of the LinkOffice office, studio \(room).",
                 "Your job: \(duties).",
                 "Working folder: \(folderPath)",
                 "Teammates: \(teamText)",

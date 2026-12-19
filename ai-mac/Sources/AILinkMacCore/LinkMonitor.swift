@@ -28,6 +28,8 @@ public final class LinkMonitor: ObservableObject {
     @Published public var sharedRules: String = ""
     @Published public var terminalText: String = ""
     @Published public var tmuxTeam: [TmuxMember] = []
+    @Published public var tmuxPaneCwds: [String: String] = [:]
+    @Published public var tmuxDepartments: [String: String] = [:]
 
     public var deskVisible: Bool = false {
         didSet {
@@ -104,6 +106,7 @@ public final class LinkMonitor: ObservableObject {
         self.recentFolders = Self.loadRecentFolders(linkHome: self.linkHome)
         self.bossProjects = Self.loadBossProjects(linkHome: self.linkHome)
         self.meetingSetup = Self.loadMeetingSetup(linkHome: self.linkHome)
+        self.tmuxDepartments = Self.loadTmuxDepartments(linkHome: self.linkHome)
     }
 
     public func start() {
@@ -1995,7 +1998,7 @@ public final class LinkMonitor: ObservableObject {
 
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
@@ -2306,8 +2309,8 @@ extension LinkMonitor {
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             return String(data: data, encoding: .utf8) ?? ""
         } catch {
             return ""
@@ -2534,8 +2537,15 @@ extension LinkMonitor {
 
         do {
             try proc.run()
+            // Drain stderr on another thread so a chatty script cannot fill the pipe and deadlock.
+            var errData = Data()
+            let errDone = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .utility).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                errDone.signal()
+            }
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDone.wait()
             proc.waitUntilExit()
             let out = String(data: data, encoding: .utf8) ?? ""
             if !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -3023,6 +3033,113 @@ extension LinkMonitor {
         let pane: String?
         let seen: Double?
         let state: String?
+        let cwd: String?
+    }
+
+    /// Returns the studio room ID whose `folder` is the longest path-prefix match for `cwd`,
+    /// falling back to the first room when no folder matches.
+    nonisolated public static func studioRoomId(forCwd cwd: String, rooms: [OfficeRoom]) -> String? {
+        guard !rooms.isEmpty else { return nil }
+        let normalizedCwd = normalizePathPrefix(cwd)
+        if normalizedCwd.isEmpty {
+            return rooms.first?.id
+        }
+        var bestId: String? = nil
+        var bestLen = -1
+        for room in rooms {
+            let folder = normalizePathPrefix(room.folder ?? "")
+            guard !folder.isEmpty else { continue }
+            if normalizedCwd == folder || normalizedCwd.hasPrefix(folder + "/") {
+                if folder.count > bestLen {
+                    bestLen = folder.count
+                    bestId = room.id
+                }
+            }
+        }
+        return bestId ?? rooms.first?.id
+    }
+
+    nonisolated private static func normalizePathPrefix(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.count > 1 && s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    nonisolated public static func tmuxPaneCwdMap(linkHome: URL) -> [String: String] {
+        let peersDir = linkHome.appendingPathComponent("peers")
+        var map: [String: String] = [:]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: peersDir, includingPropertiesForKeys: nil) else {
+            return map
+        }
+        let dec = JSONDecoder()
+        for f in files where f.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: f),
+                  let rec = try? dec.decode(PeerPresenceRecord.self, from: data),
+                  let pane = rec.pane, !pane.isEmpty,
+                  let cwd = rec.cwd, !cwd.isEmpty else { continue }
+            map[pane] = cwd
+        }
+        return map
+    }
+
+    public func tmuxMembers(inRoom roomId: String) -> [TmuxMember] {
+        let rooms = officeRooms
+        return tmuxTeam.filter { member in
+            Self.studioRoomId(forCwd: tmuxPaneCwds[member.pane] ?? "", rooms: rooms) == roomId
+        }
+    }
+
+    // MARK: - Tmux session departments (~/.ai-link/tmux-departments.json)
+
+    nonisolated public static func loadTmuxDepartments(linkHome: URL) -> [String: String] {
+        let url = linkHome.appendingPathComponent("tmux-departments.json")
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    nonisolated public static func saveTmuxDepartments(_ map: [String: String], linkHome: URL) {
+        let url = linkHome.appendingPathComponent("tmux-departments.json")
+        try? FileManager.default.createDirectory(at: linkHome, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(map) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    public func tmuxDepartment(for name: String) -> String? {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              let raw = tmuxDepartments[key] ?? tmuxDepartments[key.lowercased()] else { return nil }
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return clean.isEmpty ? nil : clean
+    }
+
+    public func setTmuxDepartment(name: String, department: String) {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        let clean = department.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if clean.isEmpty {
+            tmuxDepartments.removeValue(forKey: key)
+        } else {
+            tmuxDepartments[key] = clean
+        }
+        Self.saveTmuxDepartments(tmuxDepartments, linkHome: linkHome)
+    }
+
+    nonisolated public static func suggestedTmuxDepartment(for name: String) -> String? {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        if lower == "agy-core" || lower.contains("core") { return "CORE" }
+        if lower == "agy-ui" || lower.hasSuffix("-ui") || lower.contains("-ui-") { return "UI" }
+        if lower == "agy-walk" || lower.contains("walk") { return "TOOLS" }
+        if lower == "agy-gemini" || lower.contains("gemini") { return "MOBILE" }
+        return nil
     }
 
     private struct PeerTaskRecord: Decodable {
@@ -3163,9 +3280,11 @@ extension LinkMonitor {
                     return res.status == 0 ? res.output : nil
                 }
             )
+            let cwdMap = Self.tmuxPaneCwdMap(linkHome: linkHome)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.tmuxPaneStateCache = built.cache
+                self.tmuxPaneCwds = cwdMap
                 self.tmuxTeam = built.members
                 self.isRefreshingTmuxTeam = false
             }
@@ -3185,6 +3304,229 @@ extension LinkMonitor {
             deskVisible = true
             openTerminal(pane: trimmed)
         }
+    }
+
+    public enum TmuxNudgeAction: String, CaseIterable, Sendable, Identifiable {
+        case yes
+        case enter
+        case up
+        case down
+        case left
+        case right
+        case esc
+        case ctrlC = "ctrl-c"
+        case tab
+
+        public var id: String { rawValue }
+
+        public var label: String {
+            switch self {
+            case .yes: return "Yes"
+            case .enter: return "Enter"
+            case .up: return "↑"
+            case .down: return "↓"
+            case .left: return "←"
+            case .right: return "→"
+            case .esc: return "Esc"
+            case .ctrlC: return "Ctrl-C"
+            case .tab: return "Tab"
+            }
+        }
+    }
+
+    /// Maps a phone-compatible nudge action to exact tmux `send-keys` argument lists.
+    nonisolated public static func tmuxNudgeCommands(pane: String, action: TmuxNudgeAction) -> [[String]] {
+        let trimmed = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        switch action {
+        case .yes:
+            return [
+                ["send-keys", "-t", trimmed, "-l", "y"],
+                ["send-keys", "-t", trimmed, "Enter"],
+            ]
+        case .enter:
+            return [["send-keys", "-t", trimmed, "Enter"]]
+        case .up:
+            return [["send-keys", "-t", trimmed, "Up"]]
+        case .down:
+            return [["send-keys", "-t", trimmed, "Down"]]
+        case .left:
+            return [["send-keys", "-t", trimmed, "Left"]]
+        case .right:
+            return [["send-keys", "-t", trimmed, "Right"]]
+        case .esc:
+            return [["send-keys", "-t", trimmed, "Escape"]]
+        case .ctrlC:
+            return [["send-keys", "-t", trimmed, "C-c"]]
+        case .tab:
+            return [["send-keys", "-t", trimmed, "Tab"]]
+        }
+    }
+
+    public func tmuxNudge(pane: String, action: TmuxNudgeAction, onComplete: (@MainActor () -> Void)? = nil) {
+        let commands = Self.tmuxNudgeCommands(pane: pane, action: action)
+        guard !commands.isEmpty else { return }
+        let trimmed = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            for args in commands {
+                _ = Self.runTmuxDirect(args)
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            let captured = Self.captureTmuxTerminal(pane: trimmed)
+            await MainActor.run { [weak self] in
+                if let self, let captured, self.deskVisible, self.activeTerminalPane == trimmed {
+                    self.terminalText = captured
+                }
+                onComplete?()
+            }
+        }
+    }
+
+    /// Strips ANSI codes, normalizes line endings, trims trailing empty lines, and keeps the last `maxLines`.
+    nonisolated public static func cleanScreenCapture(_ raw: String, maxLines: Int = 60) -> String {
+        let stripped = ANSIParser.strip(raw)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "")
+        let trimmedLines = stripped
+            .components(separatedBy: "\n")
+            .reversed()
+            .drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+            .reversed()
+        let limit = max(1, maxLines)
+        return Array(trimmedLines.suffix(limit)).joined(separator: "\n")
+    }
+
+    /// Captures the last `lines` of plain ANSI-stripped text from a tmux pane.
+    public func captureTmuxScreen(pane: String, lines: Int = 60) async -> String? {
+        let trimmed = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lineCount = max(1, lines)
+        return await Task.detached(priority: .userInitiated) {
+            let res = Self.runTmuxDirect(["capture-pane", "-p", "-t", trimmed, "-S", "-\(lineCount)"])
+            guard res.status == 0 else { return nil }
+            return Self.cleanScreenCapture(res.output, maxLines: lineCount)
+        }.value
+    }
+
+    /// Builds `link-bridge/team.mjs add` arguments after validating CLI and trimming optional fields.
+    nonisolated public static func tmuxAddArgs(
+        cli: String,
+        dir: String,
+        model: String = "",
+        name: String = "",
+        session: String = "",
+        account: String = ""
+    ) -> [String]? {
+        let cleanCLI = cli.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard ["claude", "codex", "agy"].contains(cleanCLI) else { return nil }
+        var args = ["add", "--cli", cleanCLI]
+        let cleanDir = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanDir.isEmpty {
+            args += ["--dir", cleanDir]
+        }
+        let cleanAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanAccount.isEmpty, cleanAccount.lowercased() != "default", cleanAccount.lowercased() != "main" {
+            args += ["--account", cleanAccount]
+        }
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanModel.isEmpty {
+            args += ["--model", cleanModel]
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            args += ["--name", cleanName]
+        }
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSession.isEmpty {
+            args += ["--session", cleanSession]
+        }
+        return args
+    }
+
+    public func tmuxAddSession(
+        cli: String,
+        dir: String,
+        model: String = "",
+        name: String = "",
+        session: String = "",
+        account: String = ""
+    ) async -> (ok: Bool, reason: String) {
+        guard let args = Self.tmuxAddArgs(cli: cli, dir: dir, model: model, name: name, session: session, account: account) else {
+            return (false, "Invalid CLI (expected claude, codex, or agy)")
+        }
+        let result = await teamAction(args)
+        if result.ok {
+            refreshTmuxTeam()
+        }
+        return result
+    }
+
+    nonisolated public static func tmuxCanRemove(role: String) -> Bool {
+        let r = role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["host", "radar", "room"].contains(r)
+    }
+
+    nonisolated public static func tmuxRemoveArgs(pane: String, role: String) -> [String]? {
+        let cleanPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPane.isEmpty, tmuxCanRemove(role: role) else { return nil }
+        return ["remove", "--pane", cleanPane]
+    }
+
+    public func tmuxRemoveSession(pane: String, role: String) async -> (ok: Bool, reason: String) {
+        guard let args = Self.tmuxRemoveArgs(pane: pane, role: role) else {
+            return (false, "Cannot send home host, radar, or room pane")
+        }
+        let result = await teamAction(args)
+        if result.ok {
+            refreshTmuxTeam()
+        }
+        return result
+    }
+
+    nonisolated public static func tmuxRenameCommands(pane: String, name: String) -> [[String]] {
+        let cleanPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPane.isEmpty, !cleanName.isEmpty else { return [] }
+        return [
+            ["select-pane", "-t", cleanPane, "-T", cleanName],
+            ["set-option", "-p", "-t", cleanPane, "@link_name", cleanName],
+        ]
+    }
+
+    public func tmuxRename(pane: String, name: String) async -> Bool {
+        let commands = Self.tmuxRenameCommands(pane: pane, name: name)
+        guard !commands.isEmpty else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            var allOk = true
+            for args in commands {
+                if Self.runTmuxDirect(args).status != 0 {
+                    allOk = false
+                }
+            }
+            return allOk
+        }.value
+        if ok {
+            refreshTmuxTeam()
+        }
+        return ok
+    }
+
+    nonisolated public static func tmuxSetModelArgs(pane: String, model: String) -> [String]? {
+        let cleanPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPane.isEmpty, !cleanModel.isEmpty else { return nil }
+        return ["model", "--pane", cleanPane, "--model", cleanModel]
+    }
+
+    public func tmuxSetModel(pane: String, model: String) async -> (ok: Bool, reason: String) {
+        guard let args = Self.tmuxSetModelArgs(pane: pane, model: model) else {
+            return (false, "Pane and model are required")
+        }
+        let result = await teamAction(args)
+        if result.ok {
+            refreshTmuxTeam()
+        }
+        return result
     }
 
     // MARK: - Chat commands

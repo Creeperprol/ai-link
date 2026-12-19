@@ -25,10 +25,43 @@ private final class AILinkNotificationDelegate: NSObject, UNUserNotificationCent
 @main
 public struct AILinkMacApp: App {
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
+    @AppStorage("lastBuildingPlace") private var lastBuildingPlaceRaw: String = ""
     @StateObject private var monitor = LinkMonitor()
     @State private var place: BuildingPlace = .lobby
     @State private var showNewAccountSheet = false
     @State private var didInitialRoute = false
+
+    private var selectedAppearance: AppAppearance {
+        AppAppearance(rawValue: appearanceRaw) ?? .system
+    }
+
+    private static func encodePlace(_ place: BuildingPlace) -> String {
+        switch place {
+        case .lobby: return "lobby"
+        case .hr: return "hr"
+        case .meeting: return "meeting"
+        case .server: return "server"
+        case .boss: return "boss"
+        case .project(let id): return "project:\(id)"
+        }
+    }
+
+    private static func decodePlace(_ raw: String, rooms: [OfficeRoom]) -> BuildingPlace? {
+        guard !raw.isEmpty else { return nil }
+        if raw.hasPrefix("project:") {
+            let id = String(raw.dropFirst("project:".count))
+            return rooms.contains(where: { $0.id == id }) ? .project(id) : rooms.first.map { .project($0.id) }
+        }
+        switch raw {
+        case "lobby": return .lobby
+        case "hr": return .hr
+        case "meeting": return .meeting
+        case "server": return .server
+        case "boss": return .boss
+        default: return nil
+        }
+    }
 
     public init() {
         let notificationCenter = UNUserNotificationCenter.current()
@@ -36,7 +69,7 @@ public struct AILinkMacApp: App {
         notificationCenter.requestAuthorization(options: [.alert, .sound, .badge, .providesAppNotificationSettings]) { _, _ in
             guard !UserDefaults.standard.bool(forKey: "didPostAILinkNotificationSettingsTest") else { return }
             let content = UNMutableNotificationContent()
-            content.title = "AI Link"
+            content.title = "LinkOffice"
             content.body = "Notification settings are ready."
             content.sound = .default
             let request = UNNotificationRequest(
@@ -51,6 +84,8 @@ public struct AILinkMacApp: App {
             }
         }
         DispatchQueue.main.async {
+            let saved = UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? AppAppearance.system.rawValue
+            (AppAppearance(rawValue: saved) ?? .system).applyToApp()
             NSApp?.setActivationPolicy(.regular)
             NSApp?.activate(ignoringOtherApps: true)
         }
@@ -61,24 +96,41 @@ public struct AILinkMacApp: App {
     }
 
     public var body: some Scene {
-        WindowGroup("AI Link", id: "main") {
+        WindowGroup("LinkOffice", id: "main") {
             MainContentView(
                 monitor: monitor,
                 place: $place,
                 showNewAccountSheet: $showNewAccountSheet
             )
             .frame(minWidth: BuildingView.minWidth + 640, minHeight: 560)
-            .preferredColorScheme(.light)
+            .preferredColorScheme(selectedAppearance.colorScheme)
             .onAppear {
+                selectedAppearance.applyToApp()
                 NSApp.setActivationPolicy(.regular)
                 NSApp.activate(ignoringOtherApps: true)
                 monitor.start()
                 if !didInitialRoute {
                     didInitialRoute = true
-                    if case .lobby = place, !showNewAccountSheet, let first = monitor.officeRooms.first {
-                        place = .project(first.id)
-                        monitor.selectedRoomId = first.id
+                    if !showNewAccountSheet {
+                        if let restored = Self.decodePlace(lastBuildingPlaceRaw, rooms: monitor.officeRooms) {
+                            place = restored
+                            if case .project(let id) = restored {
+                                monitor.selectedRoomId = id
+                            }
+                        } else if let first = monitor.officeRooms.first {
+                            place = .project(first.id)
+                            monitor.selectedRoomId = first.id
+                        }
                     }
+                }
+            }
+            .onChange(of: place) { _, newPlace in
+                lastBuildingPlaceRaw = Self.encodePlace(newPlace)
+            }
+            .onChange(of: monitor.officeRooms) { _, rooms in
+                if case .lobby = place, lastBuildingPlaceRaw.isEmpty, !showNewAccountSheet, let first = rooms.first {
+                    place = .project(first.id)
+                    monitor.selectedRoomId = first.id
                 }
             }
         }
@@ -87,7 +139,7 @@ public struct AILinkMacApp: App {
 
         Settings {
             AppSettingsView()
-                .preferredColorScheme(.light)
+                .preferredColorScheme(selectedAppearance.colorScheme)
         }
 
         MenuBarExtra {
@@ -325,8 +377,6 @@ private struct MainContentView: View {
             RoomView(monitor: monitor)
         case .server:
             VitalsView(monitor: monitor)
-        case .tmuxTeam:
-            TmuxTeamFloorView(monitor: monitor)
         case .boss:
             BossOfficeView(monitor: monitor)
         case .project(let roomId):
@@ -354,7 +404,7 @@ private struct MainContentView: View {
 
         let rooms = monitor.officeRooms
         let floor = place.floorNumber(in: rooms)
-        let maxFloor = 4 + rooms.count
+        let maxFloor = 3 + rooms.count
         let destinationFloor: Int?
         switch event.keyCode {
         case 126: destinationFloor = min(maxFloor, floor + 1) // up arrow
@@ -375,7 +425,6 @@ private struct MainContentView: View {
     private func place(onFloor floor: Int, rooms: [OfficeRoom]) -> BuildingPlace? {
         if floor == 1 { return .lobby }
         if floor == BuildingPlace.meeting.floorNumber(in: rooms) { return .meeting }
-        if floor == BuildingPlace.tmuxTeam.floorNumber(in: rooms) { return .tmuxTeam }
         if floor == BuildingPlace.boss.floorNumber(in: rooms) { return .boss }
         return rooms.first(where: { BuildingPlace.project($0.id).floorNumber(in: rooms) == floor }).map { .project($0.id) }
     }
@@ -465,11 +514,11 @@ private struct ElevatorDoorTransitionOverlay: View {
 
     private func doorPanel(isLeft: Bool) -> some View {
         ZStack(alignment: isLeft ? .trailing : .leading) {
-            Color(hex: 0xE2D7C0)
+            PixelTheme.adaptive(light: 0xE2D7C0, dark: 0x261E38)
 
             Rectangle()
                 .strokeBorder(PixelTheme.border, lineWidth: 2)
-                .background(Color(hex: 0xEDE3D0))
+                .background(PixelTheme.adaptive(light: 0xEDE3D0, dark: 0x32284A))
                 .padding(16)
 
             Rectangle()

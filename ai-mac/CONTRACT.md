@@ -369,3 +369,14 @@ User: "most / and terminal commands can't be used in the app".
   - **tmux AI (TMUX TEAM floor, iPhone sessions)**: text starting with `/` or `!` is sent to the pane exactly as typed (send-keys -l), then wait ~400 ms (slash menus autocomplete), then Enter. Add quick chips: /compact, /clear, /model, /cost, Esc, Enter, ↑, ↓ (menus need arrows/Enter). Show the pane's latest screen text (ANSI stripped) after a `/` command, since menus aren't "replies".
   - **App office workers (headless runs)**: `/clear` → new session (sessionId = nil, note in chat); `/compact` → new session seeded with a short summary of the last messages; `/model <name>` → setWorkerModel; `/help` → list of supported commands; `!<cmd>` → run `/bin/zsh -lc <cmd>` in the worker folder (timeout 60 s, output max 4 KB, shown in chat as a code block); any other `/x` → "Not available for app workers — supported: /clear /compact /model /help !cmd".
 - Never block the main thread; show a spinner while running.
+
+## §28 Two computers, one iPhone (host, 2026-12-19)
+Relay today keeps ONE status (worker.mjs `this.status`), so two computers pushing the same key overwrite each other.
+Contract:
+- Each cloud-agent already sends `machine` (name) + `mid` (unique id). Relay stores `statuses[mid] = {…status, seenAt}` (prune > 10 min). 
+- `GET /api/machines` → `[{mid, machine, online(seenAt<20s), peerCount}]` sorted by machine name.
+- `GET /api/status?machine=<mid>`: that machine; no param = the most recently seen online machine (back-compat for old phone builds). Response unchanged plus `machines` list is NOT added (separate endpoint).
+- Every action route (/api/prompt, /api/nudge/:id, /api/spawn, /api/pane/:id, /api/team, /api/file*, studio/boss/hire actions…) accepts `machine=<mid>` (query or JSON body); the relay queues the command for THAT machine's agent only; an agent only pulls commands for its own mid. No machine param = the default machine above.
+- Same relay key for all computers (one account). Auth unchanged.
+- iPhone: `AILinkClient.machines`, `selectedMid` (persisted); fetch /api/machines with each poll; a MACHINE picker chip in the home header ("MAC · name") shown only when >1 machine; every request adds `machine=selectedMid`. Status dedupe signature must include selectedMid.
+- Setup doc: link-bridge/SECOND-COMPUTER.md (pair steps: install link-bridge, write ~/.ai-link/cloud.json {url,key}, run cloud-agent.mjs; the machine name comes from hostname).

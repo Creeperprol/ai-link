@@ -21,7 +21,7 @@ enum RichText {
         for run in out.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 out[run.range].font = .system(size: 11.5, design: .monospaced)
-                out[run.range].backgroundColor = Color.black.opacity(0.07)
+                out[run.range].backgroundColor = PixelTheme.adaptive(light: 0x000000, dark: 0xFFFFFF, opacity: 0.08)
             }
         }
         return out

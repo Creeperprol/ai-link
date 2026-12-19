@@ -1,17 +1,71 @@
 import SwiftUI
+import AppKit
 
-// MARK: - Daytime Pixel HQ Palette
+// MARK: - App Appearance
+
+public enum AppAppearance: String, CaseIterable, Identifiable {
+    case day
+    case night
+    case system
+
+    public static let storageKey = "appearance"
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .day: return "Day"
+        case .night: return "Night"
+        case .system: return "System"
+        }
+    }
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .day: return .light
+        case .night: return .dark
+        case .system: return nil
+        }
+    }
+
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .day: return NSAppearance(named: .aqua)
+        case .night: return NSAppearance(named: .darkAqua)
+        case .system: return nil
+        }
+    }
+
+    @MainActor
+    public func applyToApp() {
+        NSApp?.appearance = nsAppearance
+    }
+}
+
+// MARK: - Adaptive Pixel HQ Palette (Day / Night Office)
 
 public enum PixelTheme {
-    public static let bg = Color(hex: 0xFFF4E0)
-    public static let surface = Color(hex: 0xFFFFFF)
-    public static let surfaceHover = Color(hex: 0xFFF9EE)
-    public static let border = Color(hex: 0x2B2340)
-    public static let borderBright = Color(hex: 0x2B2340)
-    public static let shadow = Color(hex: 0x2B2340)
+    public static func adaptive(light: UInt32, dark: UInt32, opacity: Double = 1.0) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+            let b = CGFloat(hex & 0xFF) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: CGFloat(opacity))
+        })
+    }
 
-    public static let textPrimary = Color(hex: 0x2B2340)
-    public static let textMuted = Color(hex: 0x6B6185)
+    public static let bg = adaptive(light: 0xFFF4E0, dark: 0x1C1630)
+    public static let surface = adaptive(light: 0xFFFFFF, dark: 0x2B2245)
+    public static let surfaceHover = adaptive(light: 0xFFF9EE, dark: 0x372D57)
+    public static let border = adaptive(light: 0x2B2340, dark: 0x0B0814)
+    public static let borderBright = adaptive(light: 0x2B2340, dark: 0x6A5A9A)
+    public static let shadow = adaptive(light: 0x2B2340, dark: 0x000000)
+
+    public static let textPrimary = adaptive(light: 0x2B2340, dark: 0xF1EAFF)
+    public static let textMuted = adaptive(light: 0x6B6185, dark: 0xA79BC6)
+    /// Fixed dark ink for text/icons rendered on bright brand-coloured fills.
+    public static let ink = Color(hex: 0x2B2340)
 
     public static let coral = Color(hex: 0xFF6B57)      // Claude
     public static let mint = Color(hex: 0x22C07A)       // Codex
@@ -22,30 +76,30 @@ public enum PixelTheme {
     public static let crimson = Color(hex: 0xF23A5E)    // needs you
 
     // Room wall colours
-    public static let roomLobby = Color(hex: 0xBDE3FF)
-    public static let roomHR = Color(hex: 0xFFE27A)
-    public static let roomMeeting = Color(hex: 0xFFB4A8)
-    public static let roomServer = Color(hex: 0xCDBEFF)
-    public static let roomProject = Color(hex: 0xA8EEDF)
-    public static let roomRoof = Color(hex: 0xFFD6E8)
+    public static let roomLobby = adaptive(light: 0xBDE3FF, dark: 0x213654)
+    public static let roomHR = adaptive(light: 0xFFE27A, dark: 0x4D3D1A)
+    public static let roomMeeting = adaptive(light: 0xFFB4A8, dark: 0x4D2730)
+    public static let roomServer = adaptive(light: 0xCDBEFF, dark: 0x2F264A)
+    public static let roomProject = adaptive(light: 0xA8EEDF, dark: 0x1C3F3C)
+    public static let roomRoof = adaptive(light: 0xFFD6E8, dark: 0x3B233D)
 
     // World / architectural colours
-    public static let worldSky = Color(hex: 0x8FD3FF)
-    public static let cloud = Color(hex: 0xFFFFFF)
-    public static let wood = Color(hex: 0xE7A96B)
-    public static let woodDark = Color(hex: 0xC9824A)
-    public static let plant = Color(hex: 0x3DBA5C)
-    public static let glass = Color(hex: 0xD8F1FF)
-    public static let street = Color(hex: 0x8C8FA3)
+    public static let worldSky = adaptive(light: 0x8FD3FF, dark: 0x0E1730)
+    public static let cloud = adaptive(light: 0xFFFFFF, dark: 0x253252)
+    public static let wood = adaptive(light: 0xE7A96B, dark: 0xB07A48)
+    public static let woodDark = adaptive(light: 0xC9824A, dark: 0x85592F)
+    public static let plant = adaptive(light: 0x3DBA5C, dark: 0x287A40)
+    public static let glass = adaptive(light: 0xD8F1FF, dark: 0x7CC7F5)
+    public static let street = adaptive(light: 0x8C8FA3, dark: 0x26293B)
 
-    // 6 light carpet colours for project rooms (first = roomProject)
+    // 6 carpet colours for project rooms (first = roomProject)
     public static let projectRoomColors: [Color] = [
         roomProject,
-        Color(hex: 0xFFE8A3),
-        Color(hex: 0xC8DFFF),
-        Color(hex: 0xFFD1DC),
-        Color(hex: 0xD9F2B4),
-        Color(hex: 0xE3D1FF)
+        adaptive(light: 0xFFE8A3, dark: 0x47391B),
+        adaptive(light: 0xC8DFFF, dark: 0x233352),
+        adaptive(light: 0xFFD1DC, dark: 0x472334),
+        adaptive(light: 0xD9F2B4, dark: 0x273D24),
+        adaptive(light: 0xE3D1FF, dark: 0x34264A)
     ]
 
     public static func mono(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
@@ -126,7 +180,10 @@ public struct PixelButton: View {
         }
 
         var foregroundColor: Color {
-            PixelTheme.textPrimary
+            switch self {
+            case .neutral: return PixelTheme.textPrimary
+            case .accent, .danger: return PixelTheme.ink
+            }
         }
 
         var fillColor: Color {
@@ -232,9 +289,12 @@ public struct PixelBadge: View {
 
     public var body: some View {
         let bg = filled ? color : color.opacity(0.25)
-        let fg = (filled && (color == PixelTheme.border || color == PixelTheme.shadow))
-            ? Color.white
-            : PixelTheme.textPrimary
+        let fg: Color = {
+            if !filled { return PixelTheme.textPrimary }
+            if color == PixelTheme.border { return PixelTheme.surface }
+            if color == PixelTheme.shadow { return Color.white }
+            return PixelTheme.ink
+        }()
 
         Text(text.uppercased())
             .font(PixelTheme.mono(9, weight: .bold))
@@ -288,7 +348,7 @@ public struct PixelBar: View {
 
     public var body: some View {
         let filledCount = Int((value * Double(segments)).rounded(.toNearestOrAwayFromZero))
-        let emptyBlock = Color(hex: 0xEDE3D0)
+        let emptyBlock = PixelTheme.adaptive(light: 0xEDE3D0, dark: 0x32284A)
 
         HStack(spacing: 2) {
             ForEach(0..<segments, id: \.self) { index in

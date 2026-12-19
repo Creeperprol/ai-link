@@ -7,7 +7,6 @@ public enum BuildingPlace: Hashable {
     case hr
     case meeting
     case server
-    case tmuxTeam
     case boss
     case project(String)
 
@@ -20,10 +19,8 @@ public enum BuildingPlace: Hashable {
             return 2 + idx
         case .meeting, .server:
             return 2 + rooms.count
-        case .tmuxTeam:
-            return 3 + rooms.count
         case .boss:
-            return 4 + rooms.count
+            return 3 + rooms.count
         }
     }
 }
@@ -97,8 +94,10 @@ public struct BuildingView: View {
             }
             return BuildingPlace.lobby.floorNumber(in: monitor.officeRooms)
         })
-        if monitor.tmuxTeam.contains(where: { $0.state.lowercased() == "waiting" }) {
-            floors.insert(BuildingPlace.tmuxTeam.floorNumber(in: monitor.officeRooms))
+        for member in monitor.tmuxTeam where member.state.lowercased() == "waiting" {
+            if let roomId = LinkMonitor.studioRoomId(forCwd: monitor.tmuxPaneCwds[member.pane] ?? "", rooms: monitor.officeRooms) {
+                floors.insert(BuildingPlace.project(roomId).floorNumber(in: monitor.officeRooms))
+            }
         }
         return floors
     }
@@ -106,9 +105,8 @@ public struct BuildingView: View {
     public var body: some View {
         let rooms = monitor.officeRooms
         let bossFloorNum = BuildingPlace.boss.floorNumber(in: rooms)
-        let tmuxFloorNum = BuildingPlace.tmuxTeam.floorNumber(in: rooms)
         let meetingFloorNum = BuildingPlace.meeting.floorNumber(in: rooms)
-        let totalFloors = 4 + rooms.count
+        let totalFloors = 3 + rooms.count
         let selectedFloor = place.floorNumber(in: rooms)
 
         GeometryReader { geo in
@@ -121,11 +119,6 @@ public struct BuildingView: View {
                         HStack(spacing: 0) {
                             VStack(spacing: 0) {
                                 floorBoss(floorNumber: bossFloorNum)
-                                    .frame(minHeight: 78, maxHeight: .infinity)
-
-                                inkDivider
-
-                                floorTmuxTeam(floorNumber: tmuxFloorNum)
                                     .frame(minHeight: 78, maxHeight: .infinity)
 
                                 inkDivider
@@ -206,11 +199,9 @@ public struct BuildingView: View {
         let rooms = monitor.officeRooms
         let currentFloor = place.floorNumber(in: rooms)
         let bossFloor = BuildingPlace.boss.floorNumber(in: rooms)
-        let tmuxFloor = BuildingPlace.tmuxTeam.floorNumber(in: rooms)
         let meetingFloor = BuildingPlace.meeting.floorNumber(in: rooms)
         var options = [
             ElevatorFloorOption(floor: bossFloor, title: "BOSS", place: .boss, waiting: waitingFloors.contains(bossFloor), current: currentFloor == bossFloor),
-            ElevatorFloorOption(floor: tmuxFloor, title: "TMUX TEAM", place: .tmuxTeam, waiting: waitingFloors.contains(tmuxFloor), current: currentFloor == tmuxFloor),
             ElevatorFloorOption(floor: meetingFloor, title: "MEETING · SERVER", place: place == .server ? .server : .meeting, waiting: waitingFloors.contains(meetingFloor), current: currentFloor == meetingFloor)
         ]
         options += Array(rooms.enumerated().reversed()).map { idx, room in
@@ -322,19 +313,6 @@ public struct BuildingView: View {
         )
     }
 
-    private func floorTmuxTeam(floorNumber: Int) -> some View {
-        BuildingRoomCell(
-            title: "\(floorNumber)F · TMUX TEAM",
-            floorLabel: "\(floorNumber)F",
-            wallColor: PixelTheme.roomProject,
-            isSelected: place == .tmuxTeam,
-            dots: monitor.tmuxTeam.map { (PixelBotKind(kindString: $0.cli).accentColor, $0.state.lowercased() == "waiting") },
-            propKind: .tmuxTeam,
-            reduceMotion: reduceMotion,
-            action: { place = .tmuxTeam }
-        )
-    }
-
     // MARK: - Shared Floor: MEETING | SERVER
 
     private func floorMeetingServer(floorNumber: Int) -> some View {
@@ -386,8 +364,11 @@ public struct BuildingView: View {
         let colors = PixelTheme.projectRoomColors
         let wall = colors.isEmpty ? PixelTheme.roomProject : colors[room.colorIndex % colors.count]
         let workers = monitor.workers(inRoom: room.id)
+        let tmuxMembers = monitor.tmuxMembers(inRoom: room.id)
         let dots: [(Color, Bool)] = workers.map { w in
             (PixelBotKind(kindString: w.cli).accentColor, w.state == .waiting)
+        } + tmuxMembers.map { m in
+            (PixelBotKind(kindString: m.cli).accentColor, m.state.lowercased() == "waiting")
         }
 
         return BuildingRoomCell(
@@ -656,7 +637,7 @@ private struct RoofBillboardSign: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 PixelLinkLogoMark(pixelSize: 1.5)
-                Text("AI LINK")
+                Text("LINKOFFICE")
                     .font(PixelTheme.mono(9, weight: .heavy))
                     .tracking(0.8)
                     .foregroundStyle(PixelTheme.gold)
@@ -705,7 +686,7 @@ private struct EntranceAwningSign: View {
             // Signboard below awning with logo + AI LINK HQ
             HStack(spacing: 4) {
                 PixelLinkLogoMark(pixelSize: 1.25)
-                Text("AI LINK")
+                Text("LINKOFFICE")
                     .font(PixelTheme.mono(compact ? 8 : 9, weight: .heavy))
                     .tracking(0.5)
                     .foregroundStyle(PixelTheme.textPrimary)
@@ -833,7 +814,7 @@ private struct ElevatorShaftColumn: View {
             let count = max(2, floorCount)
 
             // Shaft backdrop + vertical guide rails
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0xE6DCC7)))
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(PixelTheme.adaptive(light: 0xE6DCC7, dark: 0x1E1830)))
             ctx.fill(Path(CGRect(x: 4, y: 0, width: 1.5, height: h)), with: .color(PixelTheme.border.opacity(0.3)))
             ctx.fill(Path(CGRect(x: w - 5.5, y: 0, width: 1.5, height: h)), with: .color(PixelTheme.border.opacity(0.3)))
 
@@ -1008,7 +989,7 @@ private struct PixelBuildingShrub: View {
 // MARK: - Room Cells
 
 private enum RoomPropKind {
-    case meeting, server, project, tmuxTeam, lobby, hr, boss
+    case meeting, server, project, lobby, hr, boss
 }
 
 private struct DoorSignBadge: View {
@@ -1089,7 +1070,7 @@ private struct BuildingRoomCell: View {
 
                     // Mini room scene on floor line (animated for studios/server when motion enabled)
                     HStack(spacing: 4) {
-                        if !reduceMotion && (propKind == .project || propKind == .tmuxTeam || propKind == .server) {
+                        if !reduceMotion && (propKind == .project || propKind == .server) {
                             LiveTimeline(by: 0.14) { ctx in
                                 let t = ctx.date.timeIntervalSinceReferenceDate
                                 Canvas { canvasCtx, size in
@@ -1213,7 +1194,7 @@ private struct BuildingRoomCell: View {
                 ctx.fill(Path(CGRect(x: rx + 2, y: 15, width: max(3, rackW - 4), height: 2)), with: .color(PixelTheme.gold.opacity(0.75)))
             }
 
-        case .project, .tmuxTeam:
+        case .project:
             // Wall windows along back wall
             let winCount = w > 165 ? 2 : 1
             for wi in 0..<winCount {
@@ -1436,7 +1417,6 @@ public struct RoomHeaderStrip: View {
         case .hr: return PixelTheme.roomHR
         case .meeting: return PixelTheme.roomMeeting
         case .server: return PixelTheme.roomServer
-        case .tmuxTeam: return PixelTheme.roomProject
         case .boss: return PixelTheme.lavender.opacity(0.55)
         case .project(let id):
             let idx = monitor.officeRooms.first(where: { $0.id == id })?.colorIndex ?? 0
@@ -1452,9 +1432,8 @@ public struct RoomHeaderStrip: View {
         case .hr: return "\(floor)F · HR"
         case .meeting: return "\(floor)F · MEETING"
         case .server: return "\(floor)F · SERVER"
-        case .tmuxTeam: return "\(floor)F · TMUX TEAM"
         case .boss: return "\(floor)F · BOSS"
-        case .project, .tmuxTeam: return "\(floor)F · STUDIO"
+        case .project: return "\(floor)F · STUDIO"
         }
     }
 
@@ -1464,9 +1443,8 @@ public struct RoomHeaderStrip: View {
         case .hr: return "Accounts & Limits"
         case .meeting: return "Meeting Room"
         case .server: return "Mac Vitals & Link"
-        case .tmuxTeam: return "Tmux Team"
         case .boss: return "Boss Office"
-        case .project, .tmuxTeam: return activeProjectRoom?.name ?? "Studio"
+        case .project: return activeProjectRoom?.name ?? "Studio"
         }
     }
 

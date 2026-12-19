@@ -2,10 +2,19 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appearance") private var appearance = "system"
     @StateObject private var client = AILinkClient()
     @State private var path: [BuildingPlace] = []
     @State private var showSettings = false
     @State private var didApplyLaunchRoute = false
+
+    private var colorScheme: ColorScheme? {
+        switch appearance {
+        case "day": return .light
+        case "night": return .dark
+        default: return nil
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -26,7 +35,7 @@ struct ContentView: View {
                 }
         }
         .tint(PixelTheme.textPrimary)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(colorScheme)
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 560)
         #endif

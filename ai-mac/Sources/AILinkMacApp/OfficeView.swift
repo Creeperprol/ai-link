@@ -61,6 +61,9 @@ public struct OfficeView: View {
     @State private var showFloorSettings = false
     @State private var showAppSettings = false
     @State private var showTeamSetup = false
+    @State private var selectedTmuxPane: String? = nil
+    @State private var showNewTmuxSession = false
+    @State private var tmuxStatusMessage: String? = nil
 
     public init(
         monitor: LinkMonitor,
@@ -125,6 +128,15 @@ public struct OfficeView: View {
         monitor.workers(inRoom: activeRoomId)
     }
 
+    private var roomTmuxMembers: [TmuxMember] {
+        monitor.tmuxMembers(inRoom: activeRoomId)
+    }
+
+    private var selectedTmuxMember: TmuxMember? {
+        guard let pane = selectedTmuxPane else { return nil }
+        return roomTmuxMembers.first(where: { $0.pane == pane })
+    }
+
     private var accountsForHireCli: [String] {
         let matching = monitor.accounts
             .filter { $0.cli.lowercased() == hireCli.lowercased() }
@@ -149,7 +161,7 @@ public struct OfficeView: View {
     }
 
     private var workingCount: Int {
-        workers.filter { $0.state == .working }.count
+        workers.filter { $0.state == .working }.count + roomTmuxMembers.filter { $0.state.lowercased() == "working" }.count
     }
 
     private var matchingSlashCommands: [SlashCommand] {
@@ -187,6 +199,39 @@ public struct OfficeView: View {
                         chatDrawer(for: worker)
                             .frame(width: effectiveChatWidth)
                             .frame(maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let member = selectedTmuxMember {
+                GeometryReader { geo in
+                    let maxChat = max(280, round(geo.size.width - 260 - 8))
+                    let effectiveChatWidth = round(min(maxChat, max(280, CGFloat(officeChatWidth))))
+
+                    HStack(spacing: 0) {
+                        makeOfficeFloor()
+                        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+
+                        PixelVerticalDividerHandle(
+                            width: $officeChatWidth,
+                            range: 280...maxChat,
+                            defaultWidth: 310,
+                            dragSign: -1
+                        )
+
+                        TmuxPaneDrawerView(
+                            monitor: monitor,
+                            member: member,
+                            roomId: activeRoomId,
+                            onClose: {
+                                selectedTmuxPane = nil
+                                focusFloor()
+                            },
+                            onStatus: { msg in
+                                tmuxStatusMessage = msg
+                            }
+                        )
+                        .frame(width: effectiveChatWidth)
+                        .frame(maxHeight: .infinity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -241,32 +286,77 @@ public struct OfficeView: View {
         }
         .sheet(isPresented: $showAppSettings) { AppSettingsView(monitor: monitor) }
         .sheet(isPresented: $showTeamSetup) { TeamSetupView(monitor: monitor) { showTeamSetup = false } }
+        .sheet(isPresented: $showNewTmuxSession) {
+            NewTmuxSessionSheet(monitor: monitor, defaultFolder: defaultRoomFolder) { msg in
+                tmuxStatusMessage = msg
+            }
+        }
+        .onChange(of: monitor.tmuxTeam) { _, members in
+            if let pane = selectedTmuxPane, !members.contains(where: { $0.pane == pane }) {
+                selectedTmuxPane = nil
+                monitor.tmuxWatch(pane: nil)
+            }
+        }
     }
 
     private func makeOfficeFloor() -> some View {
-        LivingOfficeFloor(
+        let workerById = Dictionary(uniqueKeysWithValues: workers.map { ($0.id, $0) })
+        let hasAppBoss = workers.contains(where: \.isBoss)
+        let tmuxMembers = roomTmuxMembers
+        let tmuxById = Dictionary(uniqueKeysWithValues: tmuxMembers.map { ($0.pane, $0) })
+        let allSeats = workers.map(FloorSeat.init(worker:)) + tmuxMembers.map {
+            FloorSeat(
+                tmuxMember: $0,
+                departmentOverride: monitor.tmuxDepartment(for: $0.name),
+                hasAppBoss: hasAppBoss
+            )
+        }
+        var depts = monitor.roomDepartments(activeRoomId)
+        for seat in allSeats where !depts.contains(seat.department) {
+            depts.append(seat.department)
+        }
+        return OfficeFloorCanvas(
             roomId: activeRoomId,
-            workers: workers,
-            departments: monitor.roomDepartments(activeRoomId),
+            seats: allSeats,
+            departments: depts,
             taskTitles: Dictionary(uniqueKeysWithValues: workers.compactMap { w in monitor.bossTaskTitle(forWorker: w.id).map { (w.id, $0) } }),
-            selectedWorkerId: selectedWorker?.id,
+            selectedSeatId: selectedWorker?.id ?? selectedTmuxPane,
             carpetColor: carpetColor,
             reduceMotion: reduceMotion,
             prevRoomName: prevRoomName,
             nextRoomName: nextRoomName,
             walk: walkController,
             isFloorFocused: $isFloorFocused,
-            onSelect: { worker in
-                monitor.selectOfficeWorker(worker)
-                focusChatField()
+            onSelect: { seat in
+                if seat.isTmux, let member = tmuxById[seat.id] {
+                    monitor.closeOfficeChat()
+                    selectedTmuxPane = member.pane
+                } else if let worker = workerById[seat.id] {
+                    selectedTmuxPane = nil
+                    monitor.tmuxWatch(pane: nil)
+                    monitor.selectOfficeWorker(worker)
+                    focusChatField()
+                }
             },
             onClearSelection: {
+                selectedTmuxPane = nil
+                monitor.tmuxWatch(pane: nil)
                 monitor.closeOfficeChat()
                 focusFloor()
             },
-            onAssignDepartment: { worker, department in
-                monitor.setWorkerDepartment(worker.id, department: department)
-            }
+            onAssignDepartment: { seat, department in
+                let clean = department.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                guard !clean.isEmpty else { return }
+                if !monitor.roomDepartments(activeRoomId).contains(clean) {
+                    _ = monitor.addDepartment(clean, toRoom: activeRoomId)
+                }
+                if seat.isTmux {
+                    monitor.setTmuxDepartment(name: seat.name, department: clean)
+                } else if let worker = workerById[seat.id] {
+                    monitor.setWorkerDepartment(worker.id, department: clean)
+                }
+            },
+            backingWorkers: workerById
         )
     }
 
@@ -295,31 +385,47 @@ public struct OfficeView: View {
                 .tracking(0.5)
                 .foregroundStyle(PixelTheme.textPrimary)
 
-            PixelBadge("\(workers.count) WORKERS", color: PixelTheme.textMuted)
+            PixelBadge("\(workers.count + roomTmuxMembers.count) WORKERS", color: PixelTheme.textMuted)
 
             if workingCount > 0 {
                 PixelBadge("\(workingCount) WORKING", color: PixelTheme.gold, filled: true)
             }
 
-            if selectedWorker == nil && !workers.isEmpty {
+            if let msg = tmuxStatusMessage, !msg.isEmpty {
+                Text(msg)
+                    .font(PixelTheme.mono(9.5, weight: .medium))
+                    .foregroundStyle(PixelTheme.textMuted)
+                    .lineLimit(1)
+            } else if selectedWorker == nil && selectedTmuxMember == nil && !(workers.isEmpty && roomTmuxMembers.isEmpty) {
                 Text("CLICK A WORKER TO CHAT")
                     .font(PixelTheme.mono(10, weight: .medium))
                     .foregroundStyle(PixelTheme.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             }
 
             Spacer()
 
-            PixelButton("⚙ FLOOR SETTINGS", tone: .neutral) {
+            PixelButton("⚙ FLOOR", tone: .neutral) {
                 showFloorSettings = true
             }
+            .fixedSize()
+            .help("Floor settings")
 
             PixelButton("TEAM", tone: .accent(PixelTheme.sky)) { showTeamSetup = true }
+                .fixedSize()
                 .help("Team setup")
 
             PixelButton("⚙", tone: .neutral) {
                 showAppSettings = true
             }
             .help("App settings")
+
+            PixelButton("SESSION", icon: .plus, tone: .accent(PixelTheme.sky)) {
+                showNewTmuxSession = true
+            }
+            .fixedSize()
+            .help("Open a new tmux session")
 
             PixelButton(showHire ? "CLOSE" : "HIRE", icon: showHire ? nil : .plus, tone: .accent(PixelTheme.mint)) {
                 if !showHire {
@@ -931,7 +1037,7 @@ public struct OfficeView: View {
 
 // MARK: - Living Pixel Office Floor (Daytime Wood + Carpet + Sunny Windows + Props)
 
-private struct LivingOfficeFloor: View {
+struct LivingOfficeFloor: View {
     let roomId: String
     let workers: [OfficeWorker]
     let departments: [String]
@@ -1257,16 +1363,46 @@ private struct LivingOfficeFloor: View {
                             .allowsHitTesting(false)
                     }
                     if let np = labels.name[pos.worker.id] {
-                        Text((pos.worker.isBoss ? "👔 " : "") + pos.worker.name)
-                            .font(PixelTheme.mono(9, weight: .bold))
-                            .foregroundStyle(PixelTheme.textPrimary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(isSel ? color : PixelTheme.surface)
-                            .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: isSel ? 2 : 1.5))
-                            .position(np)
-                            .allowsHitTesting(false)
+                        HStack(spacing: 3) {
+                            Text((pos.worker.isBoss ? "👔 " : "") + pos.worker.name)
+                                .font(PixelTheme.mono(9, weight: .bold))
+                                .foregroundStyle(isSel ? PixelTheme.ink : PixelTheme.textPrimary)
+                                .lineLimit(1)
+                            if pos.worker.role == "tmux" {
+                                Text("tmux")
+                                    .font(PixelTheme.mono(7, weight: .heavy))
+                                    .foregroundStyle(PixelTheme.ink)
+                                    .padding(.horizontal, 3)
+                                    .padding(.vertical, 0.5)
+                                    .background(PixelTheme.sky)
+                                    .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1))
+                            }
+                        }
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(isSel ? color : PixelTheme.surface)
+                        .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: isSel ? 2 : 1.5))
+                        .position(np)
+                        .contextMenu {
+                            let currentDept = WalkDepartmentLayout.normalized(pos.worker.department)
+                            Menu("Department") {
+                                ForEach(departments, id: \.self) { dept in
+                                    Button {
+                                        onAssignDepartment(pos.worker, dept)
+                                    } label: {
+                                        Text(currentDept == dept ? "✓ \(dept)" : dept)
+                                    }
+                                }
+                                if pos.worker.role == "tmux",
+                                   let suggestion = LinkMonitor.suggestedTmuxDepartment(for: pos.worker.name),
+                                   !departments.contains(suggestion) {
+                                    Divider()
+                                    Button("Suggested: \(suggestion)") {
+                                        onAssignDepartment(pos.worker, suggestion)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

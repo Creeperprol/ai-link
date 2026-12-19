@@ -5,7 +5,16 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("notifyOn") private var notifyOn = true
     @AppStorage("sfxOn") private var sfxOn = true
+    @AppStorage("appearance") private var appearance = "system"
     @State private var showTeamSheet = false
+
+    private var colorScheme: ColorScheme? {
+        switch appearance {
+        case "day": return .light
+        case "night": return .dark
+        default: return nil
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -95,6 +104,20 @@ struct SettingsSheet: View {
                     }
 
                     PixelCard(borderColor: PixelTheme.border, padding: 12) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("APPEARANCE")
+                                .font(PixelTheme.mono(10, weight: .bold))
+                                .foregroundStyle(PixelTheme.textPrimary)
+                            Picker("Appearance", selection: $appearance) {
+                                Text("Day").tag("day")
+                                Text("Night").tag("night")
+                                Text("System").tag("system")
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+
+                    PixelCard(borderColor: PixelTheme.border, padding: 12) {
                         Toggle(isOn: $sfxOn) {
                             Text("SOUND EFFECTS")
                                 .font(PixelTheme.mono(10, weight: .bold))
@@ -136,6 +159,7 @@ struct SettingsSheet: View {
                 }
             }
         }
+        .preferredColorScheme(colorScheme)
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 340)
         #endif

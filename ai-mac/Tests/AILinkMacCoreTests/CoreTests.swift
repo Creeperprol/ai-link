@@ -1237,7 +1237,7 @@ final class CoreTests: XCTestCase {
             teammates: [],
             bossName: "Chief"
         )
-        XCTAssertTrue(workerPrompt.contains("inside the AI Link app"))
+        XCTAssertTrue(workerPrompt.contains("inside the LinkOffice app"))
         XCTAssertTrue(workerPrompt.contains("Never use link_peers, link_tell, link_assign"))
         XCTAssertLessThanOrEqual(workerPrompt.count, 899)
     }

@@ -26,8 +26,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>AI Link</string>
-    <key>CFBundleDisplayName</key><string>AI Link</string>
+    <key>CFBundleName</key><string>LinkOffice</string>
+    <key>CFBundleDisplayName</key><string>LinkOffice</string>
     <key>CFBundleIdentifier</key><string>local.ai-link.mac</string>
     <key>CFBundleExecutable</key><string>AILinkMacApp</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
