@@ -64,7 +64,12 @@ export function claimRing(pane, { file = path.join(os.homedir(), '.ai-link', 'ri
   if (now - Number(seen[pane] || 0) < RING_COOLDOWN_MS) return false
   seen[pane] = now
   for (const k of Object.keys(seen)) if (now - seen[k] > 24 * 3600 * 1000) delete seen[k]
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(seen)) } catch {}
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(seen))
+    fs.renameSync(tmp, file)
+  } catch {}
   return true
 }
 
@@ -482,6 +487,7 @@ export const CONTROLS = [
   { label: '│split', action: 'split-h', style: pill(81) },
   { label: '─split', action: 'split-v', style: pill(81) },
   { label: 'zoom', action: 'zoom', style: pill(141) },
+  { label: 'rename', action: 'rename-session', style: pill(141) },
   { label: '◀', action: 'resize-left', style: pill(221) },
   { label: '▶', action: 'resize-right', style: pill(221) },
   { label: '▲', action: 'resize-up', style: pill(221) },
@@ -490,6 +496,12 @@ export const CONTROLS = [
 ]
 let killArmed = 0
 async function control(action) {
+  if (action === 'rename-session') {
+    await run('tmux', ['command-prompt', ...(S.self ? ['-t', S.self] : []), '-I', '#S', '-p', 'session name:', "rename-session '%%'"])
+    S.flash = 'rename session'
+    S.flashAt = Date.now()
+    return
+  }
   if (action === 'kill' && Date.now() - killArmed > 4000) {
     killArmed = Date.now()
     S.flash = 'click kill again to close the pane'
@@ -805,7 +817,7 @@ export function render(st, cols, rows, now = Date.now()) {
   rowMap.forEach((p, i) => { if (p && i >= off && i < off + view) shiftedRows[i - off] = p })
   const shiftedButtons = buttons.filter(b => b.row >= off && b.row < off + view).map(b => ({ ...b, row: b.row - off }))
   const more = maxOff ? ` ${C.r}${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}` : ''
-  body.push(`${C.dim}y ok · n acct · m room · r relay${more}${C.r}`)
+  body.push(`${C.dim}y ok · n acct · s name · m room · r relay${more}${C.r}`)
   return { text: body.map(l => fit(l, W)).join('\n'), rowMap: shiftedRows, buttons: shiftedButtons }
 }
 
@@ -1005,6 +1017,11 @@ async function main() {
       await run('tmux', ['split-window', '-v', '-l', '50%', ...(S.self ? ['-t', S.self] : []), '-c', dir, `'${process.execPath}' '${path.join(HERE, 'room.mjs')}'`])
       S.flash = 'room opened'
       S.flashAt = Date.now()
+    }
+    if (s === 's') {
+      await control('rename-session')
+      draw()
+      return
     }
     if (s === 'r') {
       S.relay.note = 'restarting…'

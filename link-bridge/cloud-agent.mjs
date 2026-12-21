@@ -2,6 +2,7 @@
 // AI Link cloud agent: syncs this Mac's sessions to the Cloudflare relay (ai-remote/cloud) and runs
 // the prompts / nudges / spawns the AI Remote app queues there. Needs ~/.ai-link/cloud.json {"url","key"}.
 // Dependency-free, Node 18+, macOS (tmux panes or Terminal.app tabs).
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +21,11 @@ const MACHINE = os.hostname()
 const CLIS = { claude: 'claude', codex: 'codex', agy: 'agy' }
 
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
+const writeFileAtomic = (file, data) => {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
+  fs.writeFileSync(tmp, data)
+  fs.renameSync(tmp, file)
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 8000 }, (e, out) => res(e ? null : out)))
 const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
@@ -105,7 +111,7 @@ export async function handleFileCmd(
 
     fs.mkdirSync(targetDir, { recursive: true })
     const dest = uniqueFilePath(targetDir, name)
-    fs.writeFileSync(dest, buf)
+    writeFileAtomic(dest, buf)
 
     if (target.kind === 'session' && target.id) {
       const peer = peers.find(p => p.id === target.id)
@@ -130,8 +136,22 @@ const tailOf = async (p, n = 12) => {
   return out ? stripAnsi(out).split('\n').map(l => l.trimEnd()).filter(l => l.trim()).slice(-n).join('\n').slice(-2500) : ''
 }
 const withLive = async peers => {
+  const paneMap = new Map()
+  const paneLines = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{session_name}\t#{session_name}:#{window_index}'])
+  if (paneLines) {
+    for (const line of String(paneLines).split('\n')) {
+      const [paneId, sess, win] = line.split('\t')
+      if (paneId && sess) paneMap.set(paneId.trim(), { session: sess.trim(), window: (win || sess).trim() })
+    }
+  }
   for (const p of peers) {
     if (!p.pane) { p.state = 'idle'; p.tail = ''; continue }
+    const info = paneMap.get(p.pane)
+    if (info) {
+      p.session = info.session
+      p.window = info.window
+      p.windowName = info.session
+    }
     const raw = await run('tmux', ['capture-pane', '-p', '-t', p.pane, '-S', '-20'])
     const { state, hash } = paneState(raw || '', hashes.get(p.id))
     hashes.set(p.id, hash)
@@ -304,7 +324,7 @@ export function studiosSummary(linkHome = HOME) {
   }))
 }
 
-export function queueStudioAction(cmd, { home = HOME, now = Date.now(), log = console.log } = {}) {
+export function queueStudioAction(cmd, { home = HOME, now, log = console.log } = {}) {
   const action = String(cmd?.action || '')
   const item = { action }
   if (action === 'add') {
@@ -340,20 +360,22 @@ export function queueStudioAction(cmd, { home = HOME, now = Date.now(), log = co
   }
   const inbox = path.join(home, 'studio-inbox')
   fs.mkdirSync(inbox, { recursive: true })
-  fs.writeFileSync(path.join(inbox, `${now}.json`), JSON.stringify(item, null, 2))
+  const stamp = now !== undefined ? String(now) : `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+  writeFileAtomic(path.join(inbox, `${stamp}.json`), JSON.stringify(item, null, 2))
   return { ok: true }
 }
 
 export const queueStudioAdd = (cmd, options) => queueStudioAction({ ...cmd, action: 'add' }, options)
 
-export function queueBossGoal(cmd, { home = HOME, now = Date.now(), log = console.log } = {}) {
+export function queueBossGoal(cmd, { home = HOME, now, log = console.log } = {}) {
   const goal = String(cmd?.goal || '').trim().slice(0, 2000)
   if (!goal) { log('link cloud-agent: boss goal missing goal'); return { ok: false, reason: 'empty goal' } }
   const inbox = path.join(home, 'boss-inbox')
   fs.mkdirSync(inbox, { recursive: true })
   const item = { goal }
   if (cmd.roomId) item.roomId = String(cmd.roomId).slice(0, 128)
-  fs.writeFileSync(path.join(inbox, `${now}.json`), JSON.stringify(item, null, 2))
+  const stamp = now !== undefined ? String(now) : `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+  writeFileAtomic(path.join(inbox, `${stamp}.json`), JSON.stringify(item, null, 2))
   return { ok: true }
 }
 
@@ -466,7 +488,7 @@ export const handle = async (cmd, peers, ctx = {}) => {
     return
   }
   if (cmd.kind === 'team' || cmd.type === 'team') {
-    const actions = ['model', 'add', 'remove', 'start']
+    const actions = ['model', 'add', 'remove', 'start', 'rename-session']
     if (!actions.includes(cmd.action)) return
     const args = [cmd.action]
     const fields = { pane: '--pane', model: '--model', cli: '--cli', name: '--name', workers: '--workers', mix: '--mix', dir: '--dir', session: '--session' }
@@ -513,13 +535,13 @@ export const handle = async (cmd, peers, ctx = {}) => {
 }
 
 const teamScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'team.mjs')
-const teamCommand = async action => {
+const teamCommand = async (action, extraArgs = []) => {
   try {
-    const raw = await run('node', [teamScript, action])
+    const raw = await run('node', [teamScript, action, ...extraArgs])
     return raw ? JSON.parse(raw) : null
   } catch { return null }
 }
-const teamSummary = async () => (await teamCommand('list'))?.panes || []
+const teamSummary = async () => (await teamCommand('list', ['--all']))?.panes || []
 const teamModels = async () => (await teamCommand('models'))?.models || { agy: [], codex: ['gpt-6-luna'], claude: ['haiku', 'sonnet', 'opus'] }
 
 // Chat view: the app watches "<session id>-chat-last" or "<session id>-chat-<n>" and gets that piece of the whole

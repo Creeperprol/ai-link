@@ -201,7 +201,7 @@ public struct TeamSetupView: View {
                     .foregroundStyle(PixelTheme.textPrimary)
                     .lineLimit(1)
 
-                Text("\(pane.cli.uppercased()) · \(pane.pane)")
+                Text(pane.session.isEmpty ? "\(pane.cli.uppercased()) · \(pane.pane)" : "\(pane.session) · \(pane.cli.uppercased()) · \(pane.pane)")
                     .font(PixelTheme.mono(8, weight: .medium))
                     .foregroundStyle(PixelTheme.textMuted)
                     .lineLimit(1)

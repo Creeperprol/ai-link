@@ -79,13 +79,13 @@ public struct TmuxPaneDrawerView: View {
                                 .font(PixelTheme.mono(12, weight: .bold))
                                 .foregroundStyle(PixelTheme.textPrimary)
                                 .lineLimit(1)
-                            PixelBadge("TMUX", color: PixelTheme.sky)
+                            PixelBadge(member.session.isEmpty ? "TMUX" : "TMUX · \(member.session)", color: PixelTheme.sky)
                             PixelBadge(member.cli, color: bot.accentColor)
                             if let dept = monitor.tmuxDepartment(for: member.name) {
                                 PixelBadge(dept, color: WalkDepartmentLayout.zoneColor(for: dept))
                             }
                         }
-                        Text("model: \(modelDisplay) · \(member.pane)")
+                        Text("model: \(modelDisplay) · \(member.session.isEmpty ? member.pane : "\(member.session) \(member.pane)")")
                             .font(PixelTheme.mono(9, weight: .medium))
                             .foregroundStyle(PixelTheme.textMuted)
                             .lineLimit(1)

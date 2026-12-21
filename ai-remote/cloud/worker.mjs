@@ -313,7 +313,7 @@ export class Hub {
 
     if (p === '/api/team' && req.method === 'POST') {
       const action = String(body.action || '')
-      if (!['model', 'add', 'remove', 'start'].includes(action)) return J({ error: 'invalid action' }, 400)
+      if (!['model', 'add', 'remove', 'start', 'rename-session'].includes(action)) return J({ error: 'invalid action' }, 400)
       const cmd = { action }
       for (const key of ['pane', 'model', 'cli', 'name', 'workers', 'mix', 'dir', 'session']) {
         if (body[key] !== undefined && body[key] !== null && String(body[key]) !== '') cmd[key] = String(body[key]).slice(0, key === 'dir' ? 1024 : 128)
@@ -321,6 +321,7 @@ export class Hub {
       if (action === 'model' && (!cmd.pane || !cmd.model)) return J({ error: 'pane and model required' }, 400)
       if (action === 'remove' && !cmd.pane) return J({ error: 'pane required' }, 400)
       if (action === 'add' && !cmd.cli) return J({ error: 'cli required' }, 400)
+      if (action === 'rename-session' && (!cmd.session || !cmd.name)) return J({ error: 'session and name required' }, 400)
       if (action === 'start' && cmd.workers && (!/^\d+$/.test(cmd.workers) || Number(cmd.workers) < 1 || Number(cmd.workers) > 8)) return J({ error: 'invalid workers' }, 400)
       this.enqueue({ kind: 'team', type: 'team', ...cmd }, targetMid)
       return J({ ok: true })

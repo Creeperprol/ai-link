@@ -42,6 +42,7 @@ public struct AILinkMacApp: App {
         case .hr: return "hr"
         case .meeting: return "meeting"
         case .server: return "server"
+        case .tmux: return "tmux"
         case .boss: return "boss"
         case .project(let id): return "project:\(id)"
         }
@@ -58,6 +59,7 @@ public struct AILinkMacApp: App {
         case "hr": return .hr
         case "meeting": return .meeting
         case "server": return .server
+        case "tmux": return .tmux
         case "boss": return .boss
         default: return nil
         }
@@ -377,6 +379,8 @@ private struct MainContentView: View {
             RoomView(monitor: monitor)
         case .server:
             VitalsView(monitor: monitor)
+        case .tmux:
+            TmuxWorkspaceView(monitor: monitor)
         case .boss:
             BossOfficeView(monitor: monitor)
         case .project(let roomId):

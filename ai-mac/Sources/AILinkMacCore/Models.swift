@@ -647,18 +647,33 @@ public struct TeamPane: Codable, Identifiable, Equatable, Sendable {
     public var cli: String
     public var model: String
     public var role: String
+    public var session: String
+    public var window: String
+    public var cwd: String
     public var id: String { pane }
 
     private enum CodingKeys: String, CodingKey {
-        case pane, name, cli, model, role
+        case pane, name, cli, model, role, session, window, cwd
     }
 
-    public init(pane: String, name: String, cli: String, model: String, role: String) {
+    public init(
+        pane: String,
+        name: String,
+        cli: String,
+        model: String,
+        role: String,
+        session: String = "",
+        window: String = "",
+        cwd: String = ""
+    ) {
         self.pane = pane
         self.name = name
         self.cli = cli
         self.model = model
         self.role = role
+        self.session = session
+        self.window = window
+        self.cwd = cwd
     }
 
     public init(from decoder: Decoder) throws {
@@ -668,6 +683,9 @@ public struct TeamPane: Codable, Identifiable, Equatable, Sendable {
         cli = (try? c.decodeIfPresent(String.self, forKey: .cli)) ?? ""
         model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
         role = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? ""
+        session = (try? c.decodeIfPresent(String.self, forKey: .session)) ?? ""
+        window = (try? c.decodeIfPresent(String.self, forKey: .window)) ?? ""
+        cwd = (try? c.decodeIfPresent(String.self, forKey: .cwd)) ?? ""
     }
 }
 
@@ -932,7 +950,12 @@ public struct TmuxMember: Codable, Identifiable, Equatable, Sendable {
     public var role: String
     public var state: String
     public var since: Date
+    public var session: String
     public var id: String { pane }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, pane, cli, model, role, state, since, session
+    }
 
     public init(
         name: String,
@@ -941,7 +964,8 @@ public struct TmuxMember: Codable, Identifiable, Equatable, Sendable {
         model: String = "",
         role: String = "worker",
         state: String = "idle",
-        since: Date = Date()
+        since: Date = Date(),
+        session: String = ""
     ) {
         self.name = name
         self.pane = pane
@@ -950,5 +974,18 @@ public struct TmuxMember: Codable, Identifiable, Equatable, Sendable {
         self.role = role
         self.state = state
         self.since = since
+        self.session = session
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        pane = try c.decode(String.self, forKey: .pane)
+        cli = (try? c.decodeIfPresent(String.self, forKey: .cli)) ?? ""
+        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
+        role = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? "worker"
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "idle"
+        since = (try? c.decodeIfPresent(Date.self, forKey: .since)) ?? Date()
+        session = (try? c.decodeIfPresent(String.self, forKey: .session)) ?? ""
     }
 }

@@ -2483,6 +2483,58 @@ test('team.mjs --account reaches launch command for add and start', async () => 
   assert.match(splitCmd.at(-1), /agy 2/)
 })
 
+test('team.mjs list --all returns AI panes across sessions and excludes radar', async () => {
+  const { main: teamMain } = await import('./team.mjs')
+  const fakeExec = (_bin, args) => {
+    if (args[0] === 'list-sessions') return '25\nmain\nstudio-b'
+    if (args[0] === 'show-options') return '%1'
+    if (args[0] === 'list-panes' && args.includes('-a')) {
+      return [
+        '25:0\t%1\thost\t\t100\thost\t%1\tagy\t/Users/peemaimac',
+        '25:0\t%2\tradar\tnode radar.mjs\t101\t\t\tnode\t/Users/peemaimac',
+        'main:0\t%3\tagy-3\t\t102\t\t\tagy\t/Users/peemaimac',
+        'studio-b:0\t%4\tb-core\tLINK_NAME=b-core agy\t103\t\t\tagy\t/Users/peemaimac/.claude/mods/ai-link',
+      ].join('\n')
+    }
+    if (args[0] === 'list-panes') return '%1\thost\t\t100\thost\t%1\tagy\t/Users/peemaimac'
+    return ''
+  }
+  const res = await teamMain(['list', '--all'], { exec: fakeExec })
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.sessions, ['25', 'main', 'studio-b'])
+  assert.equal(res.panes.length, 3)
+  assert.ok(!res.panes.some(p => p.name === 'radar'))
+  const host = res.panes.find(p => p.pane === '%1')
+  assert.equal(host.cli, 'agy')
+  assert.equal(host.session, '25')
+  assert.equal(host.window, '25:0')
+  assert.equal(host.cwd, '/Users/peemaimac')
+  const sb = res.panes.find(p => p.pane === '%4')
+  assert.equal(sb.session, 'studio-b')
+  assert.equal(sb.cwd, '/Users/peemaimac/.claude/mods/ai-link')
+})
+
+test('team.mjs rename-session and relay /api/team rename-session', async () => {
+  const { main: teamMain } = await import('./team.mjs')
+  const { Hub } = await import('../ai-remote/cloud/worker.mjs')
+  const cmds = []
+  const fakeExec = (bin, args) => { cmds.push([bin, ...args]); return '' }
+  const res = await teamMain(['rename-session', '--session', 'old-s', '--name', 'new-s'], { exec: fakeExec })
+  assert.equal(res.ok, true)
+  assert.deepEqual(cmds[0], ['tmux', 'rename-session', '-t', 'old-s', 'new-s'])
+  const bad = await teamMain(['rename-session', '--session', 'old-s', '--name', 'bad name!'], { exec: fakeExec })
+  assert.equal(bad.ok, false)
+
+  const hub = new Hub()
+  const post = (p, body) => hub.fetch(new Request(`https://relay.test${p}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+  assert.equal((await post('/api/team', { action: 'rename-session', session: 'old-s' })).status, 400)
+  assert.equal((await post('/api/team', { action: 'rename-session', session: 'old-s', name: 'new-s' })).status, 200)
+})
+
 test('relay Hub multi-machine routing, isolation, /api/machines, and back-compat', async () => {
   const { Hub } = await import('../ai-remote/cloud/worker.mjs')
   const hub = new Hub()

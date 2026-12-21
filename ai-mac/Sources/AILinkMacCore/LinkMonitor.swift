@@ -30,6 +30,7 @@ public final class LinkMonitor: ObservableObject {
     @Published public var tmuxTeam: [TmuxMember] = []
     @Published public var tmuxPaneCwds: [String: String] = [:]
     @Published public var tmuxDepartments: [String: String] = [:]
+    @Published public var liveTmuxCaptures: [String: String] = [:]
 
     public var deskVisible: Bool = false {
         didSet {
@@ -72,6 +73,7 @@ public final class LinkMonitor: ObservableObject {
     private var activeDeskTab: String? = nil
     private var terminalPollTask: Task<Void, Never>? = nil
     private var deskStatsTask: Task<Void, Never>? = nil
+    private var tmuxWorkspacePollTask: Task<Void, Never>? = nil
     private var isRefreshingTmuxTeam = false
     private var tmuxPaneStateCache: [String: TmuxPaneSnapshot] = [:]
     private var tickCount = 0
@@ -2576,7 +2578,7 @@ extension LinkMonitor {
                 return
             }
 
-            let listRes = Self.runTeamProcess(script: script, args: ["list"], linkHome: linkHome)
+            let listRes = Self.runTeamProcess(script: script, args: ["list", "--all"], linkHome: linkHome)
             let parsedPanes = Self.parseTeamList(listRes.output)
 
             var parsedModels: [String: [String]]? = nil
@@ -2609,7 +2611,7 @@ extension LinkMonitor {
             let parsed = Self.parseTeamAction(res.output, status: res.status)
             var updatedPanes: [TeamPane]? = nil
             if parsed.ok {
-                let listRes = Self.runTeamProcess(script: script, args: ["list"], linkHome: linkHome)
+                let listRes = Self.runTeamProcess(script: script, args: ["list", "--all"], linkHome: linkHome)
                 updatedPanes = Self.parseTeamList(listRes.output)
             }
             return (parsed, updatedPanes)
@@ -3086,6 +3088,10 @@ extension LinkMonitor {
         return map
     }
 
+    public var tmuxSessions: [String] {
+        Array(Set(tmuxTeam.map(\.session).filter { !$0.isEmpty })).sorted()
+    }
+
     public func tmuxMembers(inRoom roomId: String) -> [TmuxMember] {
         let rooms = officeRooms
         return tmuxTeam.filter { member in
@@ -3249,7 +3255,8 @@ extension LinkMonitor {
                 model: tp.model,
                 role: tp.role.isEmpty ? "worker" : tp.role,
                 state: state,
-                since: since
+                since: since,
+                session: tp.session
             ))
         }
 
@@ -3282,11 +3289,15 @@ extension LinkMonitor {
                     return res.status == 0 ? res.output : nil
                 }
             )
-            let cwdMap = Self.tmuxPaneCwdMap(linkHome: linkHome)
+            var cwdMap = Self.tmuxPaneCwdMap(linkHome: linkHome)
+            for p in panes where !p.cwd.isEmpty && (cwdMap[p.pane]?.isEmpty ?? true) {
+                cwdMap[p.pane] = p.cwd
+            }
+            let finalCwds = cwdMap
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.tmuxPaneStateCache = built.cache
-                self.tmuxPaneCwds = cwdMap
+                self.tmuxPaneCwds = finalCwds
                 self.tmuxTeam = built.members
                 self.isRefreshingTmuxTeam = false
             }
@@ -3529,6 +3540,233 @@ extension LinkMonitor {
             refreshTmuxTeam()
         }
         return result
+    }
+
+    // MARK: - Live multi-pane tmux workspace API
+
+    nonisolated public static let allowedTmuxLayouts: Set<String> = [
+        "tiled",
+        "even-horizontal",
+        "even-vertical",
+        "main-vertical",
+        "main-horizontal",
+    ]
+
+    public func startTmuxWorkspacePolling(panes: [String]) {
+        tmuxWorkspacePollTask?.cancel()
+        var seen = Set<String>()
+        let uniquePanes = panes
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !uniquePanes.isEmpty else {
+            tmuxWorkspacePollTask = nil
+            return
+        }
+        tmuxWorkspacePollTask = Task.detached(priority: .userInitiated) { [weak self] in
+            while !Task.isCancelled {
+                var captures: [String: String] = [:]
+                for pane in uniquePanes {
+                    guard !Task.isCancelled else { return }
+                    let res = Self.runTmuxDirect(["capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-120"])
+                    if res.status == 0 {
+                        captures[pane] = res.output
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let snapshot = captures
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    if snapshot != self.liveTmuxCaptures {
+                        self.liveTmuxCaptures = snapshot
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 750_000_000)
+            }
+        }
+    }
+
+    public func stopTmuxWorkspacePolling() {
+        tmuxWorkspacePollTask?.cancel()
+        tmuxWorkspacePollTask = nil
+    }
+
+    nonisolated public static func tmuxSplitPaneArgs(_ pane: String, horizontal: Bool) -> [String]? {
+        let cleanPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPane.isEmpty, !cleanPane.hasPrefix("-") else { return nil }
+        return ["split-window", "-d", "-t", cleanPane, horizontal ? "-h" : "-v"]
+    }
+
+    public func tmuxSplitPane(_ pane: String, horizontal: Bool) async -> Bool {
+        guard let args = Self.tmuxSplitPaneArgs(pane, horizontal: horizontal) else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+        if ok {
+            refreshTeam()
+        }
+        return ok
+    }
+
+    nonisolated public static func tmuxSwapPaneArgs(_ source: String, with target: String) -> [String]? {
+        let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSource.isEmpty, !cleanSource.hasPrefix("-"),
+              !cleanTarget.isEmpty, !cleanTarget.hasPrefix("-") else {
+            return nil
+        }
+        return ["swap-pane", "-s", cleanSource, "-t", cleanTarget]
+    }
+
+    public func tmuxSwapPane(_ source: String, with target: String) async -> Bool {
+        guard let args = Self.tmuxSwapPaneArgs(source, with: target) else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+        if ok {
+            refreshTeam()
+        }
+        return ok
+    }
+
+    nonisolated public static func tmuxSelectLayoutArgs(session: String, layout: String) -> [String]? {
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLayout = layout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSession.isEmpty, !cleanSession.hasPrefix("-"),
+              allowedTmuxLayouts.contains(cleanLayout) else {
+            return nil
+        }
+        return ["select-layout", "-t", "\(cleanSession):0", cleanLayout]
+    }
+
+    public func tmuxSelectLayout(session: String, layout: String) async -> Bool {
+        guard let args = Self.tmuxSelectLayoutArgs(session: session, layout: layout) else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+    }
+
+    nonisolated public static func tmuxKillPaneArgs(_ pane: String) -> [String]? {
+        let cleanPane = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanPane.range(of: #"^%\d+$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return ["kill-pane", "-t", cleanPane]
+    }
+
+    public func tmuxKillPane(_ pane: String) async -> Bool {
+        guard let args = Self.tmuxKillPaneArgs(pane) else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+        if ok {
+            refreshTeam()
+        }
+        return ok
+    }
+
+    nonisolated public static func tmuxNewSessionArgs(name: String, folder: String) -> [String]? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanName.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let cleanFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanFolder.isEmpty {
+            return ["new-session", "-d", "-s", cleanName]
+        }
+        return ["new-session", "-d", "-s", cleanName, "-c", cleanFolder]
+    }
+
+    public func tmuxNewSession(name: String, folder: String) async -> Bool {
+        guard let args = Self.tmuxNewSessionArgs(name: name, folder: folder) else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+        if ok {
+            refreshTeam()
+        }
+        return ok
+    }
+
+    nonisolated public static func tmuxSyncSizeArgs(session: String, pane: String?, cols: Int, rows: Int) -> [[String]] {
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanSession.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil else {
+            return []
+        }
+        let c = min(300, max(40, cols))
+        let r = min(120, max(12, rows))
+        let windowTarget = "\(cleanSession):0"
+        var cmds: [[String]] = [
+            ["set-window-option", "-t", windowTarget, "window-size", "manual"],
+            ["resize-window", "-t", windowTarget, "-x", String(c), "-y", String(r)],
+        ]
+        if let cleanPane = pane?.trimmingCharacters(in: .whitespacesAndNewlines),
+           cleanPane.range(of: #"^%\d+$"#, options: .regularExpression) != nil {
+            cmds.append(["resize-pane", "-t", cleanPane, "-x", String(c), "-y", String(r)])
+        }
+        return cmds
+    }
+
+    public func tmuxSyncSize(session: String, pane: String?, cols: Int, rows: Int) async {
+        let cmds = Self.tmuxSyncSizeArgs(session: session, pane: pane, cols: cols, rows: rows)
+        guard !cmds.isEmpty else { return }
+        await Task.detached(priority: .userInitiated) {
+            for args in cmds {
+                _ = Self.runTmuxDirect(args)
+            }
+        }.value
+    }
+
+    public func hideTerminalApp() {
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = [
+                "-e",
+                "tell application \"System Events\" to if exists process \"Terminal\" then set visible of process \"Terminal\" to false",
+            ]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {}
+        }
+    }
+
+    public func tmuxAddPane(session: String, cli: String, model: String, name: String) async -> (ok: Bool, reason: String) {
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanSession.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil else {
+            return (false, "Invalid session name")
+        }
+        var args = ["add", "--session", "\(cleanSession):0", "--cli", cli]
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanModel.isEmpty {
+            args += ["--model", cleanModel]
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            args += ["--name", cleanName]
+        }
+        return await teamAction(args)
+    }
+
+    nonisolated public static func tmuxKillSessionArgs(_ session: String) -> [String]? {
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanSession.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return ["kill-session", "-t", cleanSession]
+    }
+
+    public func tmuxKillSession(_ session: String) async -> Bool {
+        guard let args = Self.tmuxKillSessionArgs(session) else { return false }
+        let ok = await Task.detached(priority: .userInitiated) {
+            Self.runTmuxDirect(args).status == 0
+        }.value
+        if ok {
+            refreshTeam()
+        }
+        return ok
     }
 
     // MARK: - Chat commands

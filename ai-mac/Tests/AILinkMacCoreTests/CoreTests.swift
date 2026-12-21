@@ -995,6 +995,32 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(panes[1].role, "host")
     }
 
+    func testDecodeTeamListWithSessionWindowCwdAndTmuxTeamPropagation() throws {
+        let stdout = """
+        {"ok":true,"session":"25","window":"25:0","sessions":["25","studio-b"],"panes":[{"pane":"%464","name":"host","cli":"agy","model":"","role":"host","session":"25","window":"25:0","cwd":"/Users/peemaimac"},{"pane":"%458","name":"b-core","cli":"agy","model":"gemini-helium-medium","role":"worker","session":"studio-b","window":"studio-b:0","cwd":"/Users/peemaimac/.claude/mods/ai-link"}]}
+        """
+        let panes = try XCTUnwrap(LinkMonitor.parseTeamList(stdout))
+        XCTAssertEqual(panes.count, 2)
+        XCTAssertEqual(panes[0].session, "25")
+        XCTAssertEqual(panes[0].window, "25:0")
+        XCTAssertEqual(panes[0].cwd, "/Users/peemaimac")
+        XCTAssertEqual(panes[1].session, "studio-b")
+        XCTAssertEqual(panes[1].cwd, "/Users/peemaimac/.claude/mods/ai-link")
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ai-link-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let built = LinkMonitor.buildTmuxTeam(panes: panes, linkHome: tmp, capturePane: { _ in nil })
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%464" })?.session, "25")
+        XCTAssertEqual(built.members.first(where: { $0.pane == "%458" })?.session, "studio-b")
+
+        let rooms = [
+            OfficeRoom(id: "r1", name: "ai -link", folder: "/Users/peemaimac", colorIndex: 0),
+            OfficeRoom(id: "r2", name: "Studio B", folder: "/Users/peemaimac/.claude/mods/ai-link", colorIndex: 2),
+        ]
+        XCTAssertEqual(LinkMonitor.studioRoomId(forCwd: "/Users/peemaimac", rooms: rooms), "r1")
+        XCTAssertEqual(LinkMonitor.studioRoomId(forCwd: "/Users/peemaimac/.claude/mods/ai-link", rooms: rooms), "r2")
+    }
+
     func testANSIParserSGRColorsBoldAndReset() {
         let esc = "\u{001B}"
         let sample = "\(esc)[1;31;44mERR\(esc)[0m \(esc)[92mOK\(esc)[38;5;196mHOT\(esc)[38;2;10;20;30mRGB\(esc)[0m\(esc)]0;title\u{0007}!"

@@ -387,6 +387,11 @@ public struct OfficeView: View {
 
             PixelBadge("\(workers.count + roomTmuxMembers.count) WORKERS", color: PixelTheme.textMuted)
 
+            let tmuxSessions = Array(Set(roomTmuxMembers.map(\.session).filter { !$0.isEmpty })).sorted()
+            if !tmuxSessions.isEmpty {
+                PixelBadge("TMUX: \(tmuxSessions.joined(separator: ", "))", color: PixelTheme.sky)
+            }
+
             if workingCount > 0 {
                 PixelBadge("\(workingCount) WORKING", color: PixelTheme.gold, filled: true)
             }

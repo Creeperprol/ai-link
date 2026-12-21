@@ -7,6 +7,7 @@ public enum BuildingPlace: Hashable {
     case hr
     case meeting
     case server
+    case tmux
     case boss
     case project(String)
 
@@ -17,7 +18,7 @@ public enum BuildingPlace: Hashable {
         case .project(let id):
             let idx = rooms.firstIndex(where: { $0.id == id }) ?? 0
             return 2 + idx
-        case .meeting, .server:
+        case .meeting, .server, .tmux:
             return 2 + rooms.count
         case .boss:
             return 3 + rooms.count
@@ -125,6 +126,11 @@ public struct BuildingView: View {
 
                                 floorMeetingServer(floorNumber: meetingFloorNum)
                                     .frame(minHeight: 78, maxHeight: .infinity)
+
+                                inkDivider
+
+                                floorTmuxStrip
+                                    .frame(height: 36)
 
                                 inkDivider
 
@@ -345,6 +351,45 @@ public struct BuildingView: View {
                 action: { place = .server }
             )
         }
+    }
+
+    // MARK: - Live TMUX Workspace Strip
+
+    private var floorTmuxStrip: some View {
+        let count = monitor.tmuxSessions.count
+        let isSelected = place == .tmux
+        return Button {
+            place = .tmux
+        } label: {
+            HStack(spacing: 6) {
+                Rectangle()
+                    .fill(count > 0 ? PixelTheme.mint : PixelTheme.textMuted)
+                    .frame(width: 6, height: 6)
+                    .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1))
+                Text("TMUX WORKSPACE")
+                    .font(PixelTheme.mono(9, weight: .heavy))
+                    .foregroundStyle(PixelTheme.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text("\(count)")
+                    .font(PixelTheme.mono(9, weight: .heavy))
+                    .foregroundStyle(PixelTheme.textPrimary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(count > 0 ? PixelTheme.sky : PixelTheme.surface)
+                    .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 1))
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(isSelected ? PixelTheme.sky.opacity(0.45) : PixelTheme.roomServer.opacity(0.75))
+            .overlay(
+                Rectangle()
+                    .strokeBorder(isSelected ? PixelTheme.gold : Color.clear, lineWidth: isSelected ? 2 : 0)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open live interactive TMUX workspace")
     }
 
     // MARK: - Studio Floors (1 full-width floor per studio + dashed + NEW FLOOR strip)
@@ -1417,6 +1462,7 @@ public struct RoomHeaderStrip: View {
         case .hr: return PixelTheme.roomHR
         case .meeting: return PixelTheme.roomMeeting
         case .server: return PixelTheme.roomServer
+        case .tmux: return PixelTheme.roomServer
         case .boss: return PixelTheme.lavender.opacity(0.55)
         case .project(let id):
             let idx = monitor.officeRooms.first(where: { $0.id == id })?.colorIndex ?? 0
@@ -1432,6 +1478,7 @@ public struct RoomHeaderStrip: View {
         case .hr: return "\(floor)F · HR"
         case .meeting: return "\(floor)F · MEETING"
         case .server: return "\(floor)F · SERVER"
+        case .tmux: return "\(floor)F · TMUX"
         case .boss: return "\(floor)F · BOSS"
         case .project: return "\(floor)F · STUDIO"
         }
@@ -1443,6 +1490,7 @@ public struct RoomHeaderStrip: View {
         case .hr: return "Accounts & Limits"
         case .meeting: return "Meeting Room"
         case .server: return "Mac Vitals & Link"
+        case .tmux: return "TMUX Workspace (\(monitor.tmuxSessions.count))"
         case .boss: return "Boss Office"
         case .project: return activeProjectRoom?.name ?? "Studio"
         }

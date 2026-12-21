@@ -10,6 +10,7 @@
 //   node listen.mjs uninstall   remove them
 //
 // Env: LINK_HOME (default ~/.ai-link).
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +21,11 @@ const HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 const STALE_MS = 60_000
 const TYPED_GRACE_MS = 5_000 // a session that can be typed into gets this long for typing before the hook takes over
 const dir = (...p) => path.join(HOME, ...p)
+const writeFileAtomic = (file, data) => {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
+  fs.writeFileSync(tmp, data)
+  fs.renameSync(tmp, file)
+}
 const readJson = (file, fallback = null) => {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -61,7 +67,7 @@ if (cmd === 'install' || cmd === 'uninstall') {
   if (!Object.keys(s.hooks).length) delete s.hooks
   fs.mkdirSync(path.dirname(SETTINGS), { recursive: true })
   if (fs.existsSync(SETTINGS)) fs.copyFileSync(SETTINGS, `${SETTINGS}.bak`)
-  fs.writeFileSync(SETTINGS, JSON.stringify(s, null, 2) + '\n')
+  writeFileAtomic(SETTINGS, JSON.stringify(s, null, 2) + '\n')
   console.log(cmd === 'install' ? `Installed: new Claude Code sessions read link messages by themselves (${SETTINGS}, backup .bak).` : `Removed the listen.mjs hooks from ${SETTINGS}.`)
   process.exit(0)
 }
@@ -109,7 +115,7 @@ fs.mkdirSync(lockDir, { recursive: true })
 const lock = path.join(lockDir, `${me.id}.pid`)
 const holder = Number(readJson(lock))
 if (holder && holder !== process.pid && alive(holder)) process.exit(0)
-fs.writeFileSync(lock, JSON.stringify(process.pid))
+writeFileAtomic(lock, JSON.stringify(process.pid))
 const release = () => {
   if (Number(readJson(lock)) === process.pid) fs.rmSync(lock, { force: true })
 }

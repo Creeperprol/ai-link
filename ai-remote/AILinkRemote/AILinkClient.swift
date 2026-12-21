@@ -117,12 +117,22 @@ final class AILinkClient: ObservableObject {
 
         for peer in peers {
             let winRaw = (peer.window?.isEmpty == false ? peer.window : peer.windowName) ?? ""
+            let sessionRaw: String
+            if let s = peer.session, !s.isEmpty {
+                sessionRaw = s
+            } else if winRaw.contains(":") {
+                sessionRaw = String(winRaw.split(separator: ":").first ?? "")
+            } else if let wn = peer.windowName, !wn.isEmpty {
+                sessionRaw = wn
+            } else {
+                sessionRaw = ""
+            }
             let windowKey: String
             let title: String
             let subtitle: String
-            if !winRaw.isEmpty {
-                windowKey = "\(peer.machine)::win::\(winRaw)"
-                title = winRaw
+            if !sessionRaw.isEmpty {
+                windowKey = "\(peer.machine)::tmux::\(sessionRaw)"
+                title = "TMUX · \(sessionRaw)"
                 subtitle = peer.cwd.isEmpty ? peer.machine : URL(fileURLWithPath: peer.cwd).lastPathComponent
             } else if !peer.cwd.isEmpty {
                 windowKey = "\(peer.machine)::cwd::\(peer.cwd)"
@@ -144,7 +154,18 @@ final class AILinkClient: ObservableObject {
             }
         }
 
-        return orderedKeys.enumerated().compactMap { idx, key in
+        let sortedKeys = orderedKeys.sorted { lhs, rhs in
+            let lp = grouped[lhs]?.peers ?? []
+            let rp = grouped[rhs]?.peers ?? []
+            let lHost = lp.contains(where: \.isHost)
+            let rHost = rp.contains(where: \.isHost)
+            if lHost != rHost { return lHost }
+            let lt = grouped[lhs]?.title ?? lhs
+            let rt = grouped[rhs]?.title ?? rhs
+            return lt.localizedCaseInsensitiveCompare(rt) == .orderedAscending
+        }
+
+        return sortedKeys.enumerated().compactMap { idx, key in
             guard let entry = grouped[key] else { return nil }
             return StudioGroup(
                 id: key,
@@ -513,7 +534,8 @@ final class AILinkClient: ObservableObject {
                 name: args.name,
                 workers: args.workers,
                 mix: args.mix,
-                dir: args.dir
+                dir: args.dir,
+                session: args.session
             )
             let req = try makeRequest(path: "/api/team", method: "POST", body: try JSONEncoder().encode(payload))
             let (data, resp) = try await URLSession.shared.data(for: req)

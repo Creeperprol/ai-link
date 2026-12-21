@@ -121,4 +121,95 @@ final class TmuxControlTests: XCTestCase {
         XCTAssertEqual(LinkMonitor.studioRoomId(forCwd: "", rooms: rooms), "r1")
         XCTAssertNil(LinkMonitor.studioRoomId(forCwd: "/Users/me", rooms: []))
     }
+
+    func testTmuxWorkspaceSplitSwapAndLayoutArgs() {
+        XCTAssertEqual(
+            LinkMonitor.tmuxSplitPaneArgs("%12", horizontal: true),
+            ["split-window", "-d", "-t", "%12", "-h"]
+        )
+        XCTAssertEqual(
+            LinkMonitor.tmuxSplitPaneArgs("%12", horizontal: false),
+            ["split-window", "-d", "-t", "%12", "-v"]
+        )
+        XCTAssertNil(LinkMonitor.tmuxSplitPaneArgs("  ", horizontal: true))
+        XCTAssertNil(LinkMonitor.tmuxSplitPaneArgs("-bad", horizontal: false))
+
+        XCTAssertEqual(
+            LinkMonitor.tmuxSwapPaneArgs("%1", with: "%2"),
+            ["swap-pane", "-s", "%1", "-t", "%2"]
+        )
+        XCTAssertNil(LinkMonitor.tmuxSwapPaneArgs("", with: "%2"))
+        XCTAssertNil(LinkMonitor.tmuxSwapPaneArgs("%1", with: "-t"))
+
+        for layout in ["tiled", "even-horizontal", "even-vertical", "main-vertical", "main-horizontal"] {
+            XCTAssertEqual(
+                LinkMonitor.tmuxSelectLayoutArgs(session: "team", layout: layout),
+                ["select-layout", "-t", "team:0", layout]
+            )
+        }
+        XCTAssertNil(LinkMonitor.tmuxSelectLayoutArgs(session: "team", layout: "custom"))
+        XCTAssertNil(LinkMonitor.tmuxSelectLayoutArgs(session: "   ", layout: "tiled"))
+    }
+
+    func testTmuxKillPaneAndNewSessionValidation() {
+        XCTAssertEqual(LinkMonitor.tmuxKillPaneArgs("%7"), ["kill-pane", "-t", "%7"])
+        XCTAssertEqual(LinkMonitor.tmuxKillPaneArgs(" %42 "), ["kill-pane", "-t", "%42"])
+        XCTAssertNil(LinkMonitor.tmuxKillPaneArgs("7"))
+        XCTAssertNil(LinkMonitor.tmuxKillPaneArgs("%abc"))
+        XCTAssertNil(LinkMonitor.tmuxKillPaneArgs("session:0.1"))
+        XCTAssertNil(LinkMonitor.tmuxKillPaneArgs(""))
+
+        XCTAssertEqual(
+            LinkMonitor.tmuxNewSessionArgs(name: "dev_room-1.0", folder: "/Users/me/proj"),
+            ["new-session", "-d", "-s", "dev_room-1.0", "-c", "/Users/me/proj"]
+        )
+        XCTAssertEqual(
+            LinkMonitor.tmuxNewSessionArgs(name: "solo", folder: "   "),
+            ["new-session", "-d", "-s", "solo"]
+        )
+        XCTAssertNil(LinkMonitor.tmuxNewSessionArgs(name: "", folder: "/tmp"))
+        XCTAssertNil(LinkMonitor.tmuxNewSessionArgs(name: "bad name", folder: "/tmp"))
+        XCTAssertNil(LinkMonitor.tmuxNewSessionArgs(name: "bad:name", folder: "/tmp"))
+        XCTAssertNil(LinkMonitor.tmuxNewSessionArgs(name: String(repeating: "a", count: 33), folder: "/tmp"))
+    }
+
+    func testTmuxSyncSizeArgsClampsAndValidates() {
+        XCTAssertEqual(
+            LinkMonitor.tmuxSyncSizeArgs(session: "team_1.0-a", pane: "%12", cols: 120, rows: 40),
+            [
+                ["set-window-option", "-t", "team_1.0-a:0", "window-size", "manual"],
+                ["resize-window", "-t", "team_1.0-a:0", "-x", "120", "-y", "40"],
+                ["resize-pane", "-t", "%12", "-x", "120", "-y", "40"],
+            ]
+        )
+        XCTAssertEqual(
+            LinkMonitor.tmuxSyncSizeArgs(session: "team", pane: nil, cols: 10, rows: 200),
+            [
+                ["set-window-option", "-t", "team:0", "window-size", "manual"],
+                ["resize-window", "-t", "team:0", "-x", "40", "-y", "120"],
+            ]
+        )
+        XCTAssertEqual(
+            LinkMonitor.tmuxSyncSizeArgs(session: "team", pane: "invalid", cols: 500, rows: 2),
+            [
+                ["set-window-option", "-t", "team:0", "window-size", "manual"],
+                ["resize-window", "-t", "team:0", "-x", "300", "-y", "12"],
+            ]
+        )
+        XCTAssertEqual(LinkMonitor.tmuxSyncSizeArgs(session: "bad:name", pane: "%1", cols: 80, rows: 24), [])
+        XCTAssertEqual(LinkMonitor.tmuxSyncSizeArgs(session: "", pane: "%1", cols: 80, rows: 24), [])
+        XCTAssertEqual(
+            LinkMonitor.tmuxSyncSizeArgs(session: String(repeating: "x", count: 33), pane: "%1", cols: 80, rows: 24),
+            []
+        )
+    }
+
+    func testTmuxKillSessionArgsValidation() {
+        XCTAssertEqual(LinkMonitor.tmuxKillSessionArgs("dev_1.0-a"), ["kill-session", "-t", "dev_1.0-a"])
+        XCTAssertEqual(LinkMonitor.tmuxKillSessionArgs(" team "), ["kill-session", "-t", "team"])
+        XCTAssertNil(LinkMonitor.tmuxKillSessionArgs(""))
+        XCTAssertNil(LinkMonitor.tmuxKillSessionArgs("bad name"))
+        XCTAssertNil(LinkMonitor.tmuxKillSessionArgs("bad:0"))
+        XCTAssertNil(LinkMonitor.tmuxKillSessionArgs(String(repeating: "a", count: 33)))
+    }
 }

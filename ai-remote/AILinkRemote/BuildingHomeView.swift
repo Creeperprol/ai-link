@@ -21,6 +21,8 @@ struct BuildingHomeView: View {
     @State private var rideToFloor = 1
     @State private var showElevatorSheet = false
     @State private var showTeamSheet = false
+    @State private var renameSessionTarget: String? = nil
+    @State private var renameSessionDraft = ""
     @AppStorage(ViewStyle.key) private var viewStyle: String = ViewStyle.iso
     private var isoOn: Bool { ViewStyle.isIso(viewStyle) }
 
@@ -101,6 +103,7 @@ struct BuildingHomeView: View {
                             }
                             .frame(height: 88)
                         }
+                        tmuxSessionRows
                         inkDivider
                         floorOneLobbyAndHR
                         inkDivider
@@ -527,6 +530,62 @@ struct BuildingHomeView: View {
     }
 
     // MARK: - Floor 1: LOBBY | HR
+
+    @ViewBuilder
+    private var tmuxSessionRows: some View {
+        ForEach(tmuxStudios) { group in
+            inkDivider
+            tmuxSessionCell(group)
+        }
+    }
+
+    private func tmuxSessionCell(_ group: StudioGroup) -> some View {
+        let label = group.title.replacingOccurrences(of: "TMUX · ", with: "")
+        let sub = "\(group.peers.count) pane\(group.peers.count == 1 ? "" : "s") · \(group.subtitle)"
+        let badge = group.hasWaiting ? "NEED YOU" : (group.workingCount > 0 ? "\(group.workingCount) RUN" : "TMUX")
+        let color: Color = group.hasWaiting ? PixelTheme.crimson : (group.workingCount > 0 ? PixelTheme.gold : PixelTheme.sky)
+        let dots = group.peers.prefix(6).map { PixelTheme.cliColor($0.cli) }
+        return Button {
+            ride(to: .studio(group.id))
+        } label: {
+            BuildingFloorCell(
+                doorSign: label,
+                subtitle: sub,
+                badgeText: badge,
+                badgeColor: color,
+                wallColor: PixelTheme.roomServer.opacity(0.6),
+                dots: dots,
+                propKind: .lobby
+            )
+        }
+        .buttonStyle(PixelRowPressStyle(flashColor: PixelTheme.sky))
+        .frame(height: 82)
+        .contextMenu {
+            Button("Rename Session") {
+                renameSessionTarget = label
+                renameSessionDraft = label
+            }
+        }
+        .alert(
+            "Rename tmux session",
+            isPresented: Binding(
+                get: { renameSessionTarget != nil },
+                set: { if !$0 { renameSessionTarget = nil } }
+            )
+        ) {
+            TextField("New session name", text: $renameSessionDraft)
+            Button("Rename") {
+                let old = renameSessionTarget ?? ""
+                let next = renameSessionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                renameSessionTarget = nil
+                guard !old.isEmpty, !next.isEmpty, next != old else { return }
+                Task { await client.teamAction(action: "rename-session", args: TeamActionArgs(name: next, session: old)) }
+            }
+            Button("Cancel", role: .cancel) { renameSessionTarget = nil }
+        } message: {
+            Text("Use letters, numbers, dots, underscores, or hyphens.")
+        }
+    }
 
     private var floorOneLobbyAndHR: some View {
         let runningTasks = tasks.filter { $0.status == "running" }.count

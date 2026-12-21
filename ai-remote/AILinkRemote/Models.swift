@@ -31,7 +31,8 @@ struct PeerInfo: Codable, Identifiable, Equatable, Hashable {
     /// The last lines of the session's screen, plain text, for the grid square.
     var tail: String? = nil
     var openTasks: Int? = nil
-    /// Optional tmux window name/id if provided by the relay.
+    /// Optional tmux session/window name/id if provided by the relay.
+    var session: String? = nil
     var window: String? = nil
     var windowName: String? = nil
 }
@@ -145,18 +146,22 @@ struct TeamPane: Codable, Identifiable, Equatable, Hashable {
     var cli: String
     var model: String
     var role: String
+    var session: String? = nil
+    var window: String? = nil
     var id: String { pane }
 
     enum CodingKeys: String, CodingKey {
-        case pane, name, cli, model, role
+        case pane, name, cli, model, role, session, window
     }
 
-    init(pane: String, name: String, cli: String, model: String, role: String) {
+    init(pane: String, name: String, cli: String, model: String, role: String, session: String? = nil, window: String? = nil) {
         self.pane = pane
         self.name = name
         self.cli = cli
         self.model = model
         self.role = role
+        self.session = session
+        self.window = window
     }
 
     init(from decoder: Decoder) throws {
@@ -377,6 +382,7 @@ struct TeamActionArgs: Codable, Equatable {
     var workers: Int? = nil
     var mix: String? = nil
     var dir: String? = nil
+    var session: String? = nil
 }
 
 struct TeamActionPayload: Codable {
@@ -390,6 +396,7 @@ struct TeamActionPayload: Codable {
     var workers: Int? = nil
     var mix: String? = nil
     var dir: String? = nil
+    var session: String? = nil
 }
 
 // MARK: - Studio Grouping (tmux session window)

@@ -19,6 +19,8 @@ struct TeamSheet: View {
     @State private var busy = false
     @State private var feedback: (ok: Bool, text: String)? = nil
     @State private var confirmRemove: TeamPane? = nil
+    @State private var renameSessionTarget: String? = nil
+    @State private var renameSessionDraft = ""
 
     private let cliChoices = ["agy", "codex", "claude"]
     private let mixChoices = ["mix", "agy", "codex", "claude"]
@@ -86,6 +88,25 @@ struct TeamSheet: View {
                 }
                 Button("Cancel", role: .cancel) { confirmRemove = nil }
             }
+            .alert(
+                "Rename tmux session",
+                isPresented: Binding(
+                    get: { renameSessionTarget != nil },
+                    set: { if !$0 { renameSessionTarget = nil } }
+                )
+            ) {
+                TextField("New session name", text: $renameSessionDraft)
+                Button("Rename") {
+                    let old = renameSessionTarget ?? ""
+                    let next = renameSessionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    renameSessionTarget = nil
+                    guard !old.isEmpty, !next.isEmpty, next != old else { return }
+                    Task { await runAction("rename-session", args: TeamActionArgs(name: next, session: old)) }
+                }
+                Button("Cancel", role: .cancel) { renameSessionTarget = nil }
+            } message: {
+                Text("Use letters, numbers, dots, underscores, or hyphens.")
+            }
         }
     }
 
@@ -134,8 +155,39 @@ struct TeamSheet: View {
                         .font(PixelTheme.mono(10, weight: .regular))
                         .foregroundStyle(PixelTheme.textMuted)
                 } else {
-                    ForEach(panes) { pane in
-                        paneRow(pane)
+                    let grouped = Dictionary(grouping: panes) { pane in
+                        let s = (pane.session ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        return s.isEmpty ? "tmux" : s
+                    }
+                    let sessionKeys = grouped.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+                    ForEach(sessionKeys, id: \.self) { sessionKey in
+                        let sessionPanes = grouped[sessionKey] ?? []
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text("TMUX · \(sessionKey)")
+                                    .font(PixelTheme.mono(10, weight: .heavy))
+                                    .foregroundStyle(PixelTheme.sky)
+                                PixelBadge("\(sessionPanes.count)", color: PixelTheme.sky)
+                                Spacer()
+                                Button {
+                                    renameSessionTarget = sessionKey
+                                    renameSessionDraft = sessionKey
+                                } label: {
+                                    Text("RENAME")
+                                        .font(PixelTheme.mono(8, weight: .bold))
+                                        .foregroundStyle(PixelTheme.sky)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(PixelTheme.surface)
+                                        .overlay(Rectangle().strokeBorder(PixelTheme.sky, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.top, 2)
+                            ForEach(sessionPanes) { pane in
+                                paneRow(pane)
+                            }
+                        }
                     }
                 }
             }

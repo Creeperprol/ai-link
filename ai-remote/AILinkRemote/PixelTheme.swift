@@ -9,11 +9,11 @@ import AppKit
 
 enum PixelTheme {
     // Semantic adaptive colours (Day / Night)
-    static let bg = adaptive(light: 0xFFF4E0, dark: 0x14101F)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x211A33)
-    static let surfaceHover = adaptive(light: 0xFFF9EE, dark: 0x2D2446)
-    static let border = adaptive(light: 0x2B2340, dark: 0xF1EAFF)
-    static let borderBright = adaptive(light: 0x2B2340, dark: 0xF1EAFF)
+    static let bg = adaptive(light: 0xFFF4E0, dark: 0x1C1630)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x2B2245)
+    static let surfaceHover = adaptive(light: 0xFFF9EE, dark: 0x372D57)
+    static let border = adaptive(light: 0x2B2340, dark: 0x0B0814)
+    static let borderBright = adaptive(light: 0x2B2340, dark: 0x0B0814)
     static let shadow = adaptive(light: 0x2B2340, dark: 0x000000)
 
     static let textPrimary = adaptive(light: 0x2B2340, dark: 0xF1EAFF)
@@ -31,36 +31,36 @@ enum PixelTheme {
     static let crimson = Color(hex: 0xF23A5E)    // needs you
 
     // Room wall colours (darker versions in Night office)
-    static let roomLobby = adaptive(light: 0xBDE3FF, dark: 0x1F3352)
-    static let roomHR = adaptive(light: 0xFFE27A, dark: 0x4A3A18)
-    static let roomMeeting = adaptive(light: 0xFFB4A8, dark: 0x4E282E)
-    static let roomServer = adaptive(light: 0xCDBEFF, dark: 0x322652)
-    static let roomProject = adaptive(light: 0xA8EEDF, dark: 0x1D403A)
-    static let roomRoof = adaptive(light: 0xFFD6E8, dark: 0x47283D)
+    static let roomLobby = adaptive(light: 0xBDE3FF, dark: 0x213654)
+    static let roomHR = adaptive(light: 0xFFE27A, dark: 0x4D3D1A)
+    static let roomMeeting = adaptive(light: 0xFFB4A8, dark: 0x4D2730)
+    static let roomServer = adaptive(light: 0xCDBEFF, dark: 0x2F264A)
+    static let roomProject = adaptive(light: 0xA8EEDF, dark: 0x1C3F3C)
+    static let roomRoof = adaptive(light: 0xFFD6E8, dark: 0x3B233D)
 
     // World / architectural colours (night sky, lit windows stay bright)
     static let worldSky = adaptive(light: 0x8FD3FF, dark: 0x0E1730)
-    static let cloud = adaptive(light: 0xFFFFFF, dark: 0x2E3859)
-    static let wood = adaptive(light: 0xE7A96B, dark: 0x7A4F2B)
-    static let woodDark = adaptive(light: 0xC9824A, dark: 0x52341D)
-    static let plant = adaptive(light: 0x3DBA5C, dark: 0x25733A)
-    static let glass = adaptive(light: 0xD8F1FF, dark: 0xFFE8A3)
-    static let street = adaptive(light: 0x8C8FA3, dark: 0x222030)
+    static let cloud = adaptive(light: 0xFFFFFF, dark: 0x253252)
+    static let wood = adaptive(light: 0xE7A96B, dark: 0xB07A48)
+    static let woodDark = adaptive(light: 0xC9824A, dark: 0x85592F)
+    static let plant = adaptive(light: 0x3DBA5C, dark: 0x287A40)
+    static let glass = adaptive(light: 0xD8F1FF, dark: 0x7CC7F5)
+    static let street = adaptive(light: 0x8C8FA3, dark: 0x26293B)
 
     // Terminal monitor surface (keeps ANSI escape colors sharp and legible inside light Pixel HQ)
     static let terminalScreen = Color(hex: 0x161224)
 
     // Empty segment block for PixelBar
-    static let barEmpty = adaptive(light: 0xEDE3D0, dark: 0x302747)
+    static let barEmpty = adaptive(light: 0xEDE3D0, dark: 0x32284A)
 
     // 6 carpet colours for studio rooms (first = roomProject)
     static let projectRoomColors: [Color] = [
         roomProject,
-        adaptive(light: 0xFFE8A3, dark: 0x45381A),
-        adaptive(light: 0xC8DFFF, dark: 0x20324D),
-        adaptive(light: 0xFFD1DC, dark: 0x4A2634),
-        adaptive(light: 0xD9F2B4, dark: 0x2B401E),
-        adaptive(light: 0xE3D1FF, dark: 0x35254D)
+        adaptive(light: 0xFFE8A3, dark: 0x47391B),
+        adaptive(light: 0xC8DFFF, dark: 0x233352),
+        adaptive(light: 0xFFD1DC, dark: 0x472334),
+        adaptive(light: 0xD9F2B4, dark: 0x273D24),
+        adaptive(light: 0xE3D1FF, dark: 0x34264A)
     ]
 
     static func adaptive(light: UInt32, dark: UInt32) -> Color {

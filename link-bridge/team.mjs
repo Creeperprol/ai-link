@@ -26,43 +26,51 @@ const cliOf = cmd => {
 }
 // tmux prints #{pane_start_command} wrapped in double quotes with \" and \\ escaped; undo that so it can be re-run.
 const unquoteStart = cmd => /^".*"$/s.test(cmd) ? cmd.slice(1, -1).replace(/\\(["\\$])/g, '$1') : cmd
-// The live link name for a pane (what link_peers shows), from ~/.ai-link/peers/*.json.
-let peerNamesCache = null
-function peerNames() {
+// The live link info for a pane (what link_peers shows), from ~/.ai-link/peers/*.json.
+let peerMapCache = null
+function peerMap() {
   const out = {}
   try {
     const dir = path.join(HOME, '.ai-link', 'peers')
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith('.json')) continue
-      try { const p = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (p.pane && p.name && (!out[p.pane] || p.seen > out[p.pane].seen)) out[p.pane] = p } catch {}
+      try { const p = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (p.pane && (!out[p.pane] || p.seen > out[p.pane].seen)) out[p.pane] = p } catch {}
     }
   } catch {}
-  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.name]))
+  return out
 }
 const nameOf = (cmd, title) => cmd.match(/LINK_NAME=\\?"?([A-Za-z0-9._-]+)/)?.[1] || title || ''
 const modelFlag = cmd => cmd.match(/(?:--model|-m)(?:\s+|=)([A-Za-z0-9._:-]+)/)?.[1] || ''
 const roleOf = (title, host) => host ? 'host' : title === 'radar' ? 'radar' : title === 'room' ? 'room' : 'worker'
 
 function tmuxPanes(session, exec = run) {
-  return exec('tmux', ['list-panes', '-t', session, '-F', '#{pane_id}\t#{pane_title}\t#{pane_start_command}\t#{pane_pid}\t#{@link_role}\t#{@link_host}'])
-    .split('\n').filter(Boolean).map((line, _i, _a, names = peerNamesCache ||= peerNames()) => {
-      const [pane, title = '', rawCommand = '', pid = '', linkRole = '', linkHost = ''] = line.split('\t')
+  const peers = peerMapCache ||= peerMap()
+  const sess = String(session || '').split(':')[0]
+  return exec('tmux', ['list-panes', '-t', session, '-F', '#{pane_id}\t#{pane_title}\t#{pane_start_command}\t#{pane_pid}\t#{@link_role}\t#{@link_host}\t#{pane_current_command}\t#{pane_current_path}'])
+    .split('\n').filter(Boolean).map(line => {
+      const [pane, title = '', rawCommand = '', pid = '', linkRole = '', linkHost = '', currentCmd = '', currentPath = ''] = line.split('\t')
       const command = unquoteStart(rawCommand)
+      const peer = peers[pane]
       // Claude rewrites its pane title, so the host is marked by a pane option (@link_role host) as well.
       const host = title === 'host' || linkRole === 'host' || linkHost === pane || nameOf(command, '') === 'host'
-      const cli = cliOf(command)
-      return { pane, name: (host && 'host') || names[pane] || nameOf(command, title), cli, model: modelFlag(command), role: roleOf(title, host), pid: Number(pid), command }
+      const cli = cliOf(command) || peer?.cli || cliOf(currentCmd)
+      const cwd = peer?.cwd || currentPath || ''
+      return { pane, name: (host && 'host') || peer?.name || nameOf(command, title), cli, model: modelFlag(command), role: roleOf(title, host), session: sess, window: String(session || ''), cwd, pid: Number(pid), command }
     })
 }
 
 function allTmuxPanes(exec = run) {
-  const lines = exec('tmux', ['list-panes', '-a', '-F', '#{session_name}:#{window_index}\t#{pane_id}\t#{pane_title}\t#{pane_start_command}\t#{pane_pid}\t#{@link_role}\t#{@link_host}']).split('\n').filter(Boolean)
-  const names = peerNamesCache ||= peerNames()
+  const lines = exec('tmux', ['list-panes', '-a', '-F', '#{session_name}:#{window_index}\t#{pane_id}\t#{pane_title}\t#{pane_start_command}\t#{pane_pid}\t#{@link_role}\t#{@link_host}\t#{pane_current_command}\t#{pane_current_path}']).split('\n').filter(Boolean)
+  const peers = peerMapCache ||= peerMap()
   return lines.map(line => {
-    const [window, pane, title = '', rawCommand = '', pid = '', linkRole = '', linkHost = ''] = line.split('\t')
+    const [window, pane, title = '', rawCommand = '', pid = '', linkRole = '', linkHost = '', currentCmd = '', currentPath = ''] = line.split('\t')
     const command = unquoteStart(rawCommand)
+    const peer = peers[pane]
     const host = title === 'host' || linkRole === 'host' || linkHost === pane || nameOf(command, '') === 'host'
-    return { window, pane, name: (host && 'host') || names[pane] || nameOf(command, title), cli: cliOf(command), model: modelFlag(command), role: roleOf(title, host), pid: Number(pid), command }
+    const cli = cliOf(command) || peer?.cli || cliOf(currentCmd)
+    const cwd = peer?.cwd || currentPath || ''
+    const session = String(window || '').split(':')[0]
+    return { window, session, cwd, pane, name: (host && 'host') || peer?.name || nameOf(command, title), cli, model: modelFlag(command), role: roleOf(title, host), pid: Number(pid), command }
   })
 }
 
@@ -295,10 +303,23 @@ async function main(argv = process.argv.slice(2), { exec = run, home = HOME } = 
       throw new Error('unknown preset action')
     }
     if (action === 'list') {
+      if (argv.includes('--all')) {
+        const panes = allTmuxPanes(exec).filter(p => ['claude', 'codex', 'agy'].includes(p.cli) || p.role === 'host')
+        let target = ''
+        try { target = chooseSession('', exec) } catch { target = panes[0]?.window || '' }
+        const result = await Promise.all(panes.map(async p => ({ pane: p.pane, name: p.name, cli: p.cli, model: p.model || await detectModel({ cli: p.cli, pid: p.pid, pane: p.pane }), role: p.role, session: p.session, window: p.window, cwd: p.cwd })))
+        return { ok: true, session: target ? target.split(':')[0] : '', window: target, sessions: [...new Set(result.map(p => p.session).filter(Boolean))], panes: result }
+      }
       const target = chooseSession(arg(argv, '--session'), exec)
       const panes = tmuxPanes(target, exec)
-      const result = await Promise.all(panes.map(async p => ({ pane: p.pane, name: p.name, cli: p.cli, model: p.model || await detectModel({ cli: p.cli, pid: p.pid, pane: p.pane }), role: p.role })))
+      const result = await Promise.all(panes.map(async p => ({ pane: p.pane, name: p.name, cli: p.cli, model: p.model || await detectModel({ cli: p.cli, pid: p.pid, pane: p.pane }), role: p.role, session: p.session, window: p.window, cwd: p.cwd })))
       return { ok: true, session: target.split(':')[0], window: target, panes: result }
+    }
+    if (action === 'rename-session') {
+      const oldName = safe(arg(argv, '--session'), 'session')
+      const newName = safe(arg(argv, '--name'), 'name')
+      exec('tmux', ['rename-session', '-t', oldName, newName])
+      return { ok: true, session: oldName, name: newName }
     }
     if (action === 'model') {
       const pane = arg(argv, '--pane'); const model = safe(arg(argv, '--model'), 'model')
