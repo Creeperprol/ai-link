@@ -46,26 +46,74 @@ export function claudeAccountOf(id, homes = accountHomes('claude')) {
 
 export const shortLimit = n => ({ five_hour: '5h', seven_day: 'wk', week: 'wk', spend_limit: '$', month: 'mo', day: 'dy', '5h': '5h' }[n] || String(n).slice(0, 3))
 
+export function formatPlan(cli, raw = '', limits = []) {
+  const s = String(raw || '').trim().toLowerCase()
+  if (cli === 'claude') {
+    if (s.includes('max_20x') || s.includes('20x')) return 'Max 20x'
+    if (s.includes('max_5x') || s.includes('5x')) return 'Max 5x'
+    if (s.includes('max')) return 'Max'
+    if (s.includes('pro')) return 'Pro'
+    if (s.includes('team')) return 'Team'
+    if (s.includes('enterprise')) return 'Enterprise'
+    if (s.includes('free')) return 'Free'
+    return raw ? String(raw).trim() : ''
+  }
+  if (cli === 'codex') {
+    if (s === 'free') return 'Free'
+    if (s === 'plus') return 'Plus'
+    if (s === 'pro') return 'Pro'
+    if (s === 'team') return 'Team'
+    if (s === 'enterprise') return 'Enterprise'
+    return raw ? String(raw).trim() : ''
+  }
+  if (cli === 'agy') {
+    if (s.includes('ultra')) return 'AI Ultra'
+    if (s.includes('pro')) return 'AI Pro'
+    if (s.includes('starter') || s.includes('free')) return 'Starter'
+    if (Array.isArray(limits) && limits.length > 0) {
+      return limits.some(l => l?.group === 'c+g') ? 'AI Pro' : 'Starter'
+    }
+    return raw ? String(raw).trim() : ''
+  }
+  return raw ? String(raw).trim() : ''
+}
+
+export function readClaudePlan(account, root = ACCOUNTS_ROOT, home = HOME) {
+  const file = account === 'main' ? path.join(home, '.claude.json') : path.join(root, 'claude', account, '.claude.json')
+  try {
+    const o = JSON.parse(fs.readFileSync(file, 'utf8'))?.oauthAccount || {}
+    for (const raw of [o.organizationRateLimitTier, o.seatTier, o.organizationType]) {
+      const p = formatPlan('claude', raw)
+      if (['Max 20x', 'Max 5x', 'Max', 'Pro', 'Team', 'Enterprise', 'Free'].includes(p)) return p
+    }
+    return ''
+  } catch {
+    return ''
+  }
+}
+
 // Build the account list. Pure: callers pass what they read; cache = previous list (to keep accounts not seen now).
 export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = new Set(), known = [], cache = [], removed = new Set(), now = Date.now() }) {
   const byKey = new Map(cache.map(a => [`${a.cli}:${a.account}`, { ...a, live: false }]))
-  const put = (cli, account, limits, at) => {
+  const put = (cli, account, limits, at, rawPlan = '') => {
     if (!limits.length) return
     const k = `${cli}:${account}`
     const old = byKey.get(k)
-    if (!old || (at || 0) >= (old.at || 0)) byKey.set(k, { cli, account, limits, at: at || now, live: true })
+    const plan = formatPlan(cli, rawPlan, limits) || old?.plan || ''
+    if (!old || (at || 0) >= (old.at || 0)) byKey.set(k, { cli, account, limits, at: at || now, live: true, ...(plan ? { plan } : {}) })
+    else if (plan && !old.plan) old.plan = plan
   }
   // Claude: freshest snapshot with limits per account.
   for (const s of [...claude].sort((a, z) => (z.at || 0) - (a.at || 0))) {
     const lim = Object.entries(s.rateLimits || {}).filter(([, v]) => v && v.pct != null).map(([k, v]) => ({ name: shortLimit(k), pct: v.pct, resetsAt: v.resetsAt || null }))
-    if (lim.length && !byKey.get(`claude:${s.account || 'main'}`)?.live) put('claude', s.account || 'main', lim, s.at)
+    if (lim.length && !byKey.get(`claude:${s.account || 'main'}`)?.live) put('claude', s.account || 'main', lim, s.at, s.plan || '')
   }
-  for (const [account, u] of Object.entries(codex)) if (u) put('codex', account, u.limits.map(l => ({ ...l, name: shortLimit(l.name) })), u.at)
+  for (const [account, u] of Object.entries(codex)) if (u) put('codex', account, u.limits.map(l => ({ ...l, name: shortLimit(l.name) })), u.at, u.plan || '')
   if (agy?.limits) {
     // Both windows of each model group (Gemini, Claude+GPT): weekly first, then 5-hour; off = agy switched it off.
     const rank = n => (n === 'week' ? 0 : 1)
     const lim = [...agy.limits].sort((a, z) => a.group.localeCompare(z.group) * -1 || rank(a.name) - rank(z.name))
-    put('agy', agy.account || 'main', lim.map(l => ({ group: l.group === 'gemini' ? 'gem' : 'c+g', name: shortLimit(l.name), pct: l.pct, resetsAt: l.resetsAt, ...(l.off ? { off: true } : {}) })), agy.at)
+    put('agy', agy.account || 'main', lim.map(l => ({ group: l.group === 'gemini' ? 'gem' : 'c+g', name: shortLimit(l.name), pct: l.pct, resetsAt: l.resetsAt, ...(l.off ? { off: true } : {}) })), agy.at, agy.plan || '')
   }
   for (const k of [...inTmux, ...known]) if (!byKey.has(k)) { const i = k.indexOf(':'); const cli = i >= 0 ? k.slice(0, i) : k, account = i >= 0 ? k.slice(i + 1) : ''; byKey.set(k, { cli, account, limits: [], at: 0 }) }
   const order = { claude: 0, codex: 1, agy: 2 }
@@ -73,7 +121,10 @@ export function buildAccounts({ claude = [], codex = {}, agy = null, inTmux = ne
   // unless a session is running on one right now.
   for (const k of removed) if (!inTmux.has(k)) byKey.delete(k)
   return [...byKey.values()]
-    .map(a => ({ ...a, inTmux: inTmux.has(`${a.cli}:${a.account}`) }))
+    .map(a => {
+      const plan = a.plan || (a.cli === 'claude' ? readClaudePlan(a.account) : formatPlan(a.cli, '', a.limits))
+      return { ...a, ...(plan ? { plan } : {}), inTmux: inTmux.has(`${a.cli}:${a.account}`) }
+    })
     .sort((a, z) => (order[a.cli] ?? 9) - (order[z.cli] ?? 9) || (a.account === 'main' ? -1 : z.account === 'main' ? 1 : a.account.localeCompare(z.account)))
 }
 
@@ -86,7 +137,7 @@ export function writeCache(list, file = CACHE) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(list.map(({ cli, account, limits, at, inTmux }) => ({ cli, account, limits, at, inTmux: !!inTmux })), null, 1))
+    fs.writeFileSync(tmp, JSON.stringify(list.map(({ cli, account, limits, at, inTmux, plan }) => ({ cli, account, limits, at, inTmux: !!inTmux, ...(plan ? { plan } : {}) })), null, 1))
     fs.renameSync(tmp, file)
   } catch {}
 }

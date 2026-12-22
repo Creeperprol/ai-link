@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { chatText, chunkText } from './chat.mjs'
 import { hostIds } from './hosts.mjs'
 import { paneState, readUsage } from './radar.mjs'
-import { readCache } from './accounts.mjs'
+import { readCache, formatPlan, readClaudePlan } from './accounts.mjs'
 import { TaskStore, RESULTS_DIR, taskPrompt, pickWorker } from './remote-tasks.mjs'
 import { ROOMS, aiPanes, humanSay, modeOf, parseTranscript, slug } from './room.mjs'
 
@@ -220,10 +220,13 @@ const toMs = v => {
 const usageSummary = () => {
   const list = readUsage()
   const limits = list.find(u => u.rateLimits && Object.keys(u.rateLimits).length)?.rateLimits || {}
-  const accounts = readCache().map(a => ({ cli: a.cli, account: a.account, inTmux: !!a.inTmux, at: a.at || 0, limits: (a.limits || []).map(l => ({
+  const accounts = readCache().map(a => {
+    const plan = a.plan || (a.cli === 'claude' ? readClaudePlan(a.account) : formatPlan(a.cli, '', a.limits))
+    return { cli: a.cli, account: a.account, ...(plan ? { plan } : {}), inTmux: !!a.inTmux, at: a.at || 0, limits: (a.limits || []).map(l => ({
     // The phone app keys rows by name alone, so agy's two groups ("wk", "5h" each) clashed and only Gemini showed:
     // send the group inside the name ("c+g wk") and leave group out, which every app build shows as is.
-    name: l.group ? `${l.group} ${l.name}` : l.name, pct: Number(l.pct) || 0, resetsAt: toMs(l.resetsAt), ...(l.off ? { off: true } : {}) })) }))
+    name: l.group ? `${l.group} ${l.name}` : l.name, pct: Number(l.pct) || 0, resetsAt: toMs(l.resetsAt), ...(l.off ? { off: true } : {}) })) }
+  })
   return {
     limits: Object.entries(limits).map(([kind, v]) => ({ kind, percentUsed: Number(v?.pct) || 0, resetsAt: toMs(v?.resetsAt) })),
     sessions: list.slice(0, 12).map(u => ({ id: u.id, name: u.name || String(u.id).slice(0, 8), model: u.model || '', effort: u.effort || '', ctxPct: Number(u.ctxPct) || 0, ctxUsed: Number(u.ctxUsed) || 0, ctxLimit: Number(u.ctxLimit) || 0, costUsd: typeof u.costUsd === 'number' ? u.costUsd : null, at: u.at })),

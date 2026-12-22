@@ -553,6 +553,10 @@ private struct AccountCard: View {
                                 if account.isActiveAgy {
                                     PixelBadge("ACTIVE", color: botKind.accentColor, filled: true)
                                 }
+
+                                if let plan = account.plan, !plan.isEmpty {
+                                    PixelBadge(plan.uppercased(), color: PixelTheme.lavender)
+                                }
                             }
                         }
 

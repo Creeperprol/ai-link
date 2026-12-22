@@ -1562,6 +1562,7 @@ public struct RoomHeaderStrip: View {
             }
 
             ViewStyleToggle()
+            BgmToggleButton()
             SfxToggleButton()
 
             PixelButton(icon: .refresh, tone: .neutral) {
@@ -1577,6 +1578,7 @@ public struct RoomHeaderStrip: View {
         }
         .onAppear {
             Sfx.preload()
+            Bgm.sync()
         }
         .onChange(of: place) { _, _ in
             Sfx.play(.whoosh)

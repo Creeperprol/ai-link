@@ -159,6 +159,9 @@ struct HRUsageView: View {
                             if a.isActiveAgy == true {
                                 PixelBadge("ACTIVE", color: kind.accentColor, filled: true)
                             }
+                            if let plan = a.plan, !plan.isEmpty {
+                                PixelBadge(plan.uppercased(), color: PixelTheme.lavender)
+                            }
                             if a.inTmux {
                                 PixelBadge("IN TMUX", color: kind.accentColor, filled: true)
                             }

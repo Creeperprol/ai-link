@@ -93,6 +93,7 @@ struct UsageAccount: Codable, Equatable, Identifiable {
     let at: Double?
     let limits: [AccountLimit]
     var email: String? = nil
+    var plan: String? = nil
     var displayName: String? = nil
     var isActiveAgy: Bool? = nil
     var id: String { "\(cli):\(account)" }

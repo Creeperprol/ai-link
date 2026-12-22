@@ -1128,7 +1128,7 @@ test('accounts.mjs: usage per account, tmux accounts first, others fold', async 
   const strip = t => t.replace(/\x1b\[[0-9;]*m/g, '')
   const r = render(st, 42, 200)
   const t = strip(r.text)
-  assert.ok(/claude\s+5h/.test(t) && t.includes('agy') && /gem\s+wk .*5h/.test(t) && /c\+g\s+wk/.test(t))
+  assert.ok(/claude\s+(\[[^\]]+\]\s+)?5h/.test(t) && t.includes('agy') && /gem\s+wk .*5h/.test(t) && /c\+g\s+wk/.test(t))
   assert.ok(!t.includes('claude·2') && !t.includes('codex'), 'accounts not in tmux are folded')
   assert.ok(t.includes('3 other accounts'))
   const btn = r.buttons.find(b => b.action === 'toggle-accounts')
@@ -1137,6 +1137,12 @@ test('accounts.mjs: usage per account, tmux accounts first, others fold', async 
   const t2 = strip(render(st, 42, 200).text)
   assert.ok(t2.includes('claude·2') && t2.includes('codex·work') && t2.includes('hide other accounts'))
   assert.ok(t2.split('\n').every(l => l.length <= 42))
+  // A long plan tag never hides the percentages, even in the 32-column sidebar.
+  const planned = [{ cli: 'claude', account: 'main', plan: 'Max 20x', inTmux: true, limits: [{ name: '5h', pct: 53 }, { name: 'wk', pct: 27 }] }]
+  for (const cols of [32, 42, 80]) {
+    const p = strip(render({ ...st, accounts: planned }, cols, 200).text)
+    assert.ok(p.includes('[Max 20x]') && p.includes('53%') && p.includes('27%'), `plan tag and limits both fit at ${cols}`)
+  }
 })
 
 test('regression fixes: server, cloud-agent, room, radar, picker, notify, width, tmux-open', async t => {
@@ -1676,7 +1682,7 @@ test('server.mjs: link_usage formats cached accounts, emails, display names, res
   assert.match(out, /Work Codex \(2\): monthly 5% resets /)
   assert.match(out, /gem weekly FULL resets in /)
   assert.match(out, /c\+g 5-hour off/)
-  assert.match(out, /3 \[agy3@test\.dev, active, in tmux\]: gem weekly 12% resets /)
+  assert.match(out, /3 \[agy3@test\.dev, Starter, active, in tmux\]: gem weekly 12% resets /)
   assert.doesNotMatch(out, /ghost/)
   assert.doesNotMatch(out, /NaN/)
   assert.doesNotMatch(out, /SECRET_TOK_123|SECRET_REF_456/)
@@ -2533,6 +2539,26 @@ test('team.mjs rename-session and relay /api/team rename-session', async () => {
   }))
   assert.equal((await post('/api/team', { action: 'rename-session', session: 'old-s' })).status, 400)
   assert.equal((await post('/api/team', { action: 'rename-session', session: 'old-s', name: 'new-s' })).status, 200)
+})
+
+test('accounts formatPlan and buildAccounts preserve subscription plan', async () => {
+  const { formatPlan, buildAccounts } = await import('./accounts.mjs')
+  assert.equal(formatPlan('claude', 'claude_pro'), 'Pro')
+  assert.equal(formatPlan('claude', 'max_20x'), 'Max 20x')
+  assert.equal(formatPlan('claude', 'max_5x'), 'Max 5x')
+  assert.equal(formatPlan('codex', 'free'), 'Free')
+  assert.equal(formatPlan('codex', 'plus'), 'Plus')
+  assert.equal(formatPlan('agy', '', [{ group: 'gem', name: 'wk', pct: 10 }, { group: 'c+g', name: 'wk', pct: 20 }]), 'AI Pro')
+  assert.equal(formatPlan('agy', '', [{ group: 'gem', name: 'wk', pct: 10 }]), 'Starter')
+
+  const list = buildAccounts({
+    claude: [{ account: 'main', plan: 'claude_pro', at: 1000, rateLimits: { five_hour: { pct: 50, resetsAt: null } } }],
+    codex: { main: { plan: 'free', at: 1000, limits: [{ name: 'month', pct: 10, resetsAt: null }] } },
+    agy: { account: '2', at: 1000, limits: [{ group: 'gemini', name: 'week', pct: 20, resetsAt: null }, { group: 'claude', name: 'week', pct: 30, resetsAt: null }] },
+  })
+  assert.equal(list.find(a => a.cli === 'claude' && a.account === 'main')?.plan, 'Pro')
+  assert.equal(list.find(a => a.cli === 'codex' && a.account === 'main')?.plan, 'Free')
+  assert.equal(list.find(a => a.cli === 'agy' && a.account === '2')?.plan, 'AI Pro')
 })
 
 test('relay Hub multi-machine routing, isolation, /api/machines, and back-compat', async () => {

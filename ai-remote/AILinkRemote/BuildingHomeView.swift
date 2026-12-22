@@ -159,6 +159,7 @@ struct BuildingHomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             syncElevatorRouter()
+            Bgm.sync()
         }
         .onChange(of: path) { _, newPath in
             if let place = newPath.last { selectedPlace = place }

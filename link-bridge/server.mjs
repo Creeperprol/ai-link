@@ -11,7 +11,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { ancestors, windowPid, winType } from './proc.mjs'
 import { detectModel } from './model.mjs'
 import { readHosts, addHost, removeHost } from './hosts.mjs'
-import { readCache, readRemoved, agyAccount } from './accounts.mjs'
+import { readCache, readRemoved, agyAccount, formatPlan, readClaudePlan } from './accounts.mjs'
 import { buildOfficeContext } from './office-context.mjs'
 import { askGemini } from './gemini-web.mjs'
 import { runGeminiAgent } from './gemini-agent.mjs'
@@ -409,11 +409,12 @@ const formatUsageReport = (now = Date.now()) => {
       const nick = typeof names[key] === 'string' ? names[key].trim() : ''
       const label = nick && nick !== a.account ? `${nick} (${a.account})` : a.account
       const email = accountEmail(cli, a.account, agyEmails)
+      const limits = Array.isArray(a.limits) ? a.limits : []
+      const plan = a.plan || (cli === 'claude' ? readClaudePlan(a.account) : formatPlan(cli, '', limits))
       const tags = []
+      if (plan) tags.push(plan)
       if (cli === 'agy' && a.account === activeAgy) tags.push('active')
       if (a.inTmux) tags.push('in tmux')
-
-      const limits = Array.isArray(a.limits) ? a.limits : []
       const parts = limits.map(l => {
         const win = LIMIT_LABEL[l.name] || String(l.name || '')
         const prefix = l.group ? `${l.group} ${win}` : win

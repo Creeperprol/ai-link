@@ -116,3 +116,77 @@ struct SfxToggleButton: View {
         .help(sfxOn ? "Sound effects on (click to mute)" : "Sound effects muted (click to unmute)")
     }
 }
+
+@MainActor
+enum Bgm {
+    private static var player: AVAudioPlayer?
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: "bgmOn") as? Bool ?? true
+    }
+
+    static func sync() {
+        if isEnabled {
+            if player == nil {
+                guard let url = musicURL(),
+                      let made = try? AVAudioPlayer(contentsOf: url) else { return }
+                made.numberOfLoops = -1
+                made.volume = 0.0
+                made.prepareToPlay()
+                player = made
+            }
+            if let player, !player.isPlaying {
+                player.play()
+                player.setVolume(0.22, fadeDuration: 0.6)
+            }
+        } else {
+            player?.pause()
+        }
+    }
+
+    private static func musicURL() -> URL? {
+        if let bundleURL = Bundle.main.url(forResource: "AILinkMac_AILinkMacApp", withExtension: "bundle"),
+           let resBundle = Bundle(url: bundleURL),
+           let url = resBundle.url(forResource: "bgm", withExtension: "caf", subdirectory: "Sounds")
+            ?? resBundle.url(forResource: "bgm", withExtension: "caf") {
+            return url
+        }
+        if let url = Bundle.main.url(forResource: "bgm", withExtension: "caf", subdirectory: "Sounds") {
+            return url
+        }
+        if !Bundle.main.bundlePath.hasSuffix(".app") {
+            return Bundle.module.url(forResource: "bgm", withExtension: "caf", subdirectory: "Sounds")
+                ?? Bundle.module.url(forResource: "bgm", withExtension: "caf")
+        }
+        return nil
+    }
+}
+
+struct BgmToggleButton: View {
+    @AppStorage("bgmOn") private var bgmOn: Bool = true
+
+    var body: some View {
+        Button {
+            bgmOn.toggle()
+            Bgm.sync()
+        } label: {
+            Text(bgmOn ? "🎵" : "✕♪")
+                .font(PixelTheme.mono(11, weight: .bold))
+                .foregroundStyle(bgmOn ? PixelTheme.textPrimary : PixelTheme.textMuted)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(bgmOn ? PixelTheme.surface : PixelTheme.bg)
+                .overlay(Rectangle().strokeBorder(PixelTheme.border, lineWidth: 2))
+                .background(
+                    Rectangle()
+                        .fill(PixelTheme.shadow)
+                        .offset(x: 2, y: 2)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(bgmOn ? "Background music on (click to mute)" : "Background music muted (click to play)")
+        .onChange(of: bgmOn) { _, _ in
+            Bgm.sync()
+        }
+    }
+}

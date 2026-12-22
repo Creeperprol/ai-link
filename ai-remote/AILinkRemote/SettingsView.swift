@@ -5,6 +5,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("notifyOn") private var notifyOn = true
     @AppStorage("sfxOn") private var sfxOn = true
+    @AppStorage("bgmOn") private var bgmOn = true
     @AppStorage("appearance") private var appearance = "system"
     @State private var showTeamSheet = false
 
@@ -124,6 +125,18 @@ struct SettingsSheet: View {
                                 .foregroundStyle(PixelTheme.textPrimary)
                         }
                         .tint(PixelTheme.mint)
+                    }
+
+                    PixelCard(borderColor: PixelTheme.border, padding: 12) {
+                        Toggle(isOn: $bgmOn) {
+                            Text("BACKGROUND MUSIC")
+                                .font(PixelTheme.mono(10, weight: .bold))
+                                .foregroundStyle(PixelTheme.textPrimary)
+                        }
+                        .tint(PixelTheme.mint)
+                        .onChange(of: bgmOn) { _, _ in
+                            Bgm.sync()
+                        }
                     }
 
                     PixelCard(borderColor: PixelTheme.border, padding: 12) {

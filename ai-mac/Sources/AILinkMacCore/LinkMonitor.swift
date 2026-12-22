@@ -1626,6 +1626,7 @@ public final class LinkMonitor: ObservableObject {
     private struct CachedAccount: Decodable {
         let cli: String
         let account: String
+        let plan: String?
         let limits: [AccountLimit]?
         let inTmux: Bool?
     }
@@ -1715,6 +1716,26 @@ public final class LinkMonitor: ObservableObject {
         return account
     }
 
+    nonisolated private static func readClaudePlan(account: String, accountsRoot: URL, homeDir: URL) -> String? {
+        let file = account == "main"
+            ? homeDir.appendingPathComponent(".claude.json")
+            : accountsRoot.appendingPathComponent("claude").appendingPathComponent(account).appendingPathComponent(".claude.json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let oauth = json["oauthAccount"] as? [String: Any] else { return nil }
+        for candidate in [oauth["organizationRateLimitTier"], oauth["seatTier"], oauth["organizationType"]] {
+            let raw = (candidate as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if raw.contains("max_20x") || raw.contains("20x") { return "Max 20x" }
+            if raw.contains("max_5x") || raw.contains("5x") { return "Max 5x" }
+            if raw.contains("max") { return "Max" }
+            if raw.contains("pro") { return "Pro" }
+            if raw.contains("team") { return "Team" }
+            if raw.contains("enterprise") { return "Enterprise" }
+            if raw.contains("free") { return "Free" }
+        }
+        return nil
+    }
+
     nonisolated private static func loadAccounts(linkHome: URL, accountsRoot: URL, homeDir: URL) -> [UsageAccount] {
         let nicknames = loadAccountNames(linkHome: linkHome)
         let activeAgy = (try? String(contentsOf: accountsRoot.appendingPathComponent("agy/current"), encoding: .utf8))?
@@ -1734,10 +1755,21 @@ public final class LinkMonitor: ObservableObject {
             for item in cached {
                 let email = Parsers.readAccountEmail(cli: item.cli, account: item.account, accountsRoot: accountsRoot, homeDir: homeDir)
                 let key = "\(item.cli):\(item.account)"
+                let resolvedPlan: String? = {
+                    if let p = item.plan, !p.isEmpty { return p }
+                    if item.cli == "claude" {
+                        return readClaudePlan(account: item.account, accountsRoot: accountsRoot, homeDir: homeDir)
+                    }
+                    if item.cli == "agy", let lims = item.limits, !lims.isEmpty {
+                        return lims.contains(where: { $0.group == "c+g" }) ? "AI Pro" : "Starter"
+                    }
+                    return nil
+                }()
                 let acct = UsageAccount(
                     cli: item.cli,
                     account: item.account,
                     email: email,
+                    plan: resolvedPlan,
                     inTmux: item.inTmux ?? false,
                     isActiveAgy: item.cli == "agy" && item.account == activeAgyName,
                     limits: item.limits ?? [],
@@ -1808,6 +1840,7 @@ public final class LinkMonitor: ObservableObject {
                         cli: existing.cli,
                         account: existing.account,
                         email: resolvedEmail,
+                        plan: existing.plan,
                         inTmux: existing.inTmux,
                         isActiveAgy: existing.isActiveAgy,
                         limits: existing.limits,

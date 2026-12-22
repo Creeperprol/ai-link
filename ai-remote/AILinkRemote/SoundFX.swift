@@ -47,3 +47,42 @@ enum SoundFX {
         player.play()
     }
 }
+
+/// Looping cozy lo-fi background music. Toggle: UserDefaults "bgmOn" (default true).
+enum Bgm {
+    private static var player: AVAudioPlayer?
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: "bgmOn") as? Bool ?? true
+    }
+
+    static func sync() {
+        if Thread.isMainThread {
+            syncOnMain()
+        } else {
+            DispatchQueue.main.async { syncOnMain() }
+        }
+    }
+
+    private static func syncOnMain() {
+        if isEnabled {
+            try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if player == nil {
+                guard let url = Bundle.main.url(forResource: "bgm", withExtension: "caf", subdirectory: "Sounds")
+                    ?? Bundle.main.url(forResource: "bgm", withExtension: "caf"),
+                      let made = try? AVAudioPlayer(contentsOf: url) else { return }
+                made.numberOfLoops = -1
+                made.volume = 0.0
+                made.prepareToPlay()
+                player = made
+            }
+            if let player, !player.isPlaying {
+                player.play()
+                player.setVolume(0.22, fadeDuration: 0.6)
+            }
+        } else {
+            player?.pause()
+        }
+    }
+}

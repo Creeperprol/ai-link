@@ -84,6 +84,7 @@ public struct UsageAccount: Identifiable, Equatable, Sendable {
     public let account: String
     public var displayName: String
     public let email: String?
+    public let plan: String?
     public let inTmux: Bool
     public let isActiveAgy: Bool
     public let limits: [AccountLimit]
@@ -92,6 +93,7 @@ public struct UsageAccount: Identifiable, Equatable, Sendable {
         cli: String,
         account: String,
         email: String? = nil,
+        plan: String? = nil,
         inTmux: Bool = false,
         isActiveAgy: Bool = false,
         limits: [AccountLimit] = [],
@@ -102,6 +104,7 @@ public struct UsageAccount: Identifiable, Equatable, Sendable {
         let cleanDisplay = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.displayName = (cleanDisplay?.isEmpty == false) ? cleanDisplay! : account
         self.email = email
+        self.plan = plan
         self.inTmux = inTmux
         self.isActiveAgy = isActiveAgy
         self.limits = limits

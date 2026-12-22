@@ -12,9 +12,11 @@ Contract: `ai-mac/CONTRACT.md` (§27 chat commands, §28 multi-machine). Audits:
 - App is the front end, tmux is a hidden backend. No terminal emulator in the app, no new app.
 
 ## State
-- Done + pushed: rename LinkOffice, Night mode, tmux panes merged into Studio floor with departments, chat slash/`!` commands, gemini-web bridge (selectors for reply/send/stop still broken), multi-machine relay + iPhone machine picker, agy account fixes (ai-account lock, unified token file, no switch on `new`).
-- Checks: Mac `bash ai-mac/Scripts/build-app.sh` = 62 tests pass; `cd link-bridge && node test.mjs` = 76 pass; iPhone simulator-SDK build OK.
-- Not verified: anything on the phone (new build never installed), live two-Mac relay run, gemini-web live reply.
+- Done + pushed (`9c9a562`): multi-session `team.mjs list --all`, LinkOffice live `TmuxWorkspaceView` + size-sync/controls, iPhone separated tmux session floors + session rename, Radar rename, atomic writes in `link-bridge`, iPhone Night palette.
+- Done: neither side pane opens by itself any more (`/link` = Sessions, `/usage-bar` = Usage). Background music code on Mac + iPhone; `bgm.caf` itself is NOT in git until its source/licence is in `Sounds/CREDITS.md` (the apps stay silent without it). Also account subscription plan badges (`Pro`, `Free`, `AI Pro`, `Starter`) across Radar/bridge/Mac/iPhone, Radar `rename` client-target fix.
+- Active tmux session renamed `25` → `ai-link`. Workers: `agy-1` (`%293`, agy 4), `agy-2` (`%292`, agy 4, window `ai-link:25`), `codex-runner` (`%114`, command runner), `codex-2` (`%439`).
+- Checks: Mac `bash ai-mac/Scripts/build-app.sh` = Build complete + installed; `node --test --test-name-pattern="subscription plan|rename-session" link-bridge/test.mjs` = pass; iPhone simulator-SDK build OK.
+- Not verified: anything on the phone (new build never installed), live two-Mac relay run, relay `worker.mjs` deploy for `rename-session`.
 
 ## Open work (pick by priority)
 1. Install new iPhone build when phone is reachable (needs "install" from user).

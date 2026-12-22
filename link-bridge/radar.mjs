@@ -29,7 +29,7 @@ import { tmuxControlAction, focusedPaneFrom } from './picker.mjs'
 import { latestRoom, MODES, modeOf } from './room.mjs'
 import { fitCells, strWidth } from './width.mjs'
 import { notifyCrew } from './notify.mjs'
-import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, readRemoved, writeCache, agyAccount, agyUsageAccount, parseAgyKeychain, listAllAccounts, nextAccountName, isValidAccountName, accountLaunchCommand, ACCOUNT_CLIS } from './accounts.mjs'
+import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, readRemoved, writeCache, agyAccount, agyUsageAccount, parseAgyKeychain, listAllAccounts, nextAccountName, isValidAccountName, accountLaunchCommand, ACCOUNT_CLIS, formatPlan, readClaudePlan } from './accounts.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LINK_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
@@ -305,7 +305,7 @@ async function scanTmuxAccounts() {
   return set
 }
 function rebuildAccounts() {
-  const claude = (S.usage || []).map(u => ({ ...u, account: claudeAccountOf(u.id) }))
+  const claude = (S.usage || []).map(u => { const account = claudeAccountOf(u.id); return { ...u, account, plan: readClaudePlan(account) } })
   const agyNames = listAllAccounts({ agySaved: S.agySaved }).agy
   const known = [...accountHomes('claude').map(h => `claude:${h.account}`), ...accountHomes('codex').map(h => `codex:${h.account}`), ...agyNames.map(a => `agy:${a}`)]
   S.accounts = buildAccounts({ claude, codex: S.codexByAcc || {}, agy: S.agy, inTmux: S.inTmux, known, cache: S.accounts.length ? S.accounts : readCache(), removed: readRemoved() })
@@ -497,7 +497,10 @@ export const CONTROLS = [
 let killArmed = 0
 async function control(action) {
   if (action === 'rename-session') {
-    await run('tmux', ['command-prompt', ...(S.self ? ['-t', S.self] : []), '-I', '#S', '-p', 'session name:', "rename-session '%%'"])
+    const sess = S.self ? (await run('tmux', ['display-message', '-p', '-t', S.self, '#{session_name}'])).trim() : ''
+    const client = sess ? (await run('tmux', ['list-clients', '-t', sess, '-F', '#{client_name}'])).split('\n').map(l => l.trim()).find(Boolean) : ''
+    const cmd = sess ? `rename-session -t "${sess}" '%%'` : "rename-session '%%'"
+    await run('tmux', ['command-prompt', ...(client ? ['-t', client] : []), '-I', sess || '#S', '-p', 'session name:', cmd])
     S.flash = 'rename session'
     S.flashAt = Date.now()
     return
@@ -704,15 +707,21 @@ export function render(st, cols, rows, now = Date.now()) {
       return `${l.name} ${tone(f)}${bar(f, mini)}${C.r}${`${Math.round(l.pct)}%`.padStart(4)}`
     }
     const dot = a.inTmux ? `${C.g}●${C.r}` : `${C.dim}○${C.r}`
+    const planLabel = a.plan || (a.cli === 'claude' ? readClaudePlan(a.account) : formatPlan(a.cli, '', a.limits))
+    const planTag = planLabel ? ` ${C.dim}[${planLabel}]${C.r}` : ''
     const groups = [...new Set(a.limits.map(l => l.group).filter(Boolean))]
     if (groups.length) {
       // agy: one line per model group, weekly and 5-hour side by side.
-      L.push(` ${dot} ${C.b}${label}${C.r}`)
+      L.push(` ${dot} ${C.b}${label}${C.r}${planTag}`)
       const cell = t => t + ' '.repeat(Math.max(0, 3 + mini + 4 - strWidth(t)))
       for (const g of groups) L.push(`   ${g.padEnd(7)}${a.limits.filter(l => l.group === g).slice(0, 2).map(l => cell(part(l))).join(' ')}`)
     } else {
       const parts = a.limits.slice(0, 2).map(part)
-      L.push(` ${dot} ${C.b}${label.padEnd(9)}${C.r}${parts.length ? parts.join(' ') : `${C.dim}no data yet${C.r}`}`)
+      const body = parts.length ? parts.join(' ') : `${C.dim}no data yet${C.r}`
+      const line = ` ${dot} ${C.b}${label.padEnd(9)}${C.r}${planTag}${planTag ? ' ' : ''}${body}`
+      // A plan tag that would push the limits off the sidebar gets its own line, with the limits below it.
+      if (planTag && strWidth(line.replace(/\x1b\[[0-9;]*m/g, '')) > W) L.push(` ${dot} ${C.b}${label}${C.r}${planTag}`, `   ${body}`)
+      else L.push(line)
     }
   }
   if (hidden > 0 || st.showAllAccounts) {
