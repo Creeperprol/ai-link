@@ -850,7 +850,6 @@ export const register: Register = (on, options) => {
     } catch (err) {
       $.ui.toast('ai-link: could not register its tools')
     }
-    void $.ui.open({ id: PANE, title: 'Sessions' })
     return next(e)
   })
 
