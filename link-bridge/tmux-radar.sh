@@ -189,8 +189,12 @@ install_hooks() {
   t set-hook -g client-attached "run-shell \"tmux${sock_arg} set-option -t '#{session_name}' destroy-unattached on\""
   # prefix + N names the current pane; the AI session in it takes the name too (link bridge reads @link_name).
   t bind-key N command-prompt -p 'pane name:' "set-option -p @link_name '%%'"
+  # Radar's rename button, answered by tmux itself: on a busy Mac Radar took seconds, so typed names were lost.
+  t bind-key -T root MouseDown1Pane if-shell -F -t = '#{&&:#{==:#{pane_title},radar},#{==:#{mouse_word},rename}}' "command-prompt -p 'rename #S to:' \"rename-session '%%'\"" 'select-pane -t = ; send-keys -M'
   # Double-click a pane's name to rename that pane (also works with the prefix keys turned off).
-  t bind-key -T root DoubleClick1Border select-pane -t = '\;' command-prompt -I '#{@link_name}' -p 'pane name:' "set-option -p @link_name '%%'"
+  t bind-key -T root DoubleClick1Border select-pane -t = '\;' command-prompt -p 'rename pane #{@link_name} to:' "set-option -p @link_name '%%'"
+  # Double-click the session name at the bottom left to rename the session (instant: tmux itself, no Radar needed).
+  t bind-key -T root DoubleClick1StatusLeft command-prompt -p 'rename #S to:' "rename-session '%%'"
   t set-option -g pane-border-status top
   t set-option -g pane-border-format ' #{?#{m:*claude*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:[0-9]*.[0-9]*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:*codex*,#{pane_current_command}},#[fg=colour41]#[bold],#{?#{m:*agy*,#{pane_current_command}},#[fg=colour39]#[bold],}}}}#{?@link_name,#{@link_name},#{pane_title}}#[default] #[fg=colour245]#{pane_id}#[default] '
   t set-option -g set-titles on

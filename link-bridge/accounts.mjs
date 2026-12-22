@@ -81,15 +81,24 @@ export function formatPlan(cli, raw = '', limits = []) {
 export function readClaudePlan(account, root = ACCOUNTS_ROOT, home = HOME) {
   const file = account === 'main' ? path.join(home, '.claude.json') : path.join(root, 'claude', account, '.claude.json')
   try {
-    const o = JSON.parse(fs.readFileSync(file, 'utf8'))?.oauthAccount || {}
-    for (const raw of [o.organizationRateLimitTier, o.seatTier, o.organizationType]) {
-      const p = formatPlan('claude', raw)
-      if (['Max 20x', 'Max 5x', 'Max', 'Pro', 'Team', 'Enterprise', 'Free'].includes(p)) return p
-    }
-    return ''
+    // .claude.json can be large and is asked for on every Radar draw: parse it again only when it changed.
+    const { mtimeMs, size } = fs.statSync(file)
+    const hit = planCache.get(file)
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.plan
+    const plan = planOf(JSON.parse(fs.readFileSync(file, 'utf8'))?.oauthAccount || {})
+    planCache.set(file, { mtimeMs, size, plan })
+    return plan
   } catch {
     return ''
   }
+}
+const planCache = new Map()
+function planOf(o) {
+  for (const raw of [o.organizationRateLimitTier, o.seatTier, o.organizationType]) {
+    const p = formatPlan('claude', raw)
+    if (['Max 20x', 'Max 5x', 'Max', 'Pro', 'Team', 'Enterprise', 'Free'].includes(p)) return p
+  }
+  return ''
 }
 
 // Build the account list. Pure: callers pass what they read; cache = previous list (to keep accounts not seen now).

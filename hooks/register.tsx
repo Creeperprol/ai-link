@@ -465,9 +465,6 @@ const startTurn = async ($: any) => {
   }
 }
 
-// What the host last saw, so a change is announced once. Null until the first look, so opening the pane announces nothing.
-let knownPeers: Map<string, string> | null = null
-let knownCli: Map<string, { cli: string; name: string }> | null = null
 const warnedStale = new Set<string>()
 // A peer must be missing this many looks in a row before "left" is announced: a busy worker can skip a heartbeat,
 // and announcing every blip made sessions look like they kept leaving and joining.
@@ -492,17 +489,9 @@ async function settle<V>($: any, known: Map<string, V>, seen: Map<string, V>, ta
 async function watchBoard($: any) {
   const who = await getMe($)
   if (!who || !(await isHost($, who))) {
-    knownPeers = null
-    knownCli = null
     return
   }
   const now = await $.clock.now()
-  const seen = new Map((await listPeers($, who.id)).map(p => [p.id, p.name] as const))
-  // No joined/left notifications (user, 2026-12-17): only finished work notifies.
-  knownPeers = seen
-  // Codex and agy windows come from the link-bridge registry; each is announced with its own logo.
-  const cliSeen = new Map((await bridgePeers($, now)).filter(b => b.cli !== 'claude').map(b => [`${b.cli}:${b.name}`, { cli: b.cli, name: b.name }] as const))
-  knownCli = cliSeen
   for (const t of (await read($, tasks)) as Task[]) {
     if (isStale(t, now) && !warnedStale.has(t.id)) {
       warnedStale.add(t.id)

@@ -70,8 +70,10 @@ let myName = NAME0
 // A name the person gave the pane (tmux prefix + N sets @link_name) wins, also after the AI in it restarts.
 const TMUX_OK = /^%\d+$/.test(PANE) && !process.env.LINK_HOME // LINK_HOME set = a test with made-up panes
 const paneName = out => String(out || '').trim().replace(/\s+/g, '-').slice(0, 40)
+// An automatic name left by another CLI that ran in this pane before ("agy-484" in what is now a Claude pane) is not kept.
+const ownName = out => { const n = paneName(out); const auto = n.match(/^(claude|codex|agy)-\d+$/); return auto && auto[1] !== CLI ? '' : n }
 if (TMUX_OK && !process.env.LINK_NAME) {
-  try { myName = paneName(execFileSync('tmux', ['show-options', '-pqv', '-t', PANE, '@link_name'], { encoding: 'utf8', timeout: 2000 })) || myName } catch {}
+  try { myName = ownName(execFileSync('tmux', ['show-options', '-pqv', '-t', PANE, '@link_name'], { encoding: 'utf8', timeout: 2000 })) || myName } catch {}
 }
 const adoptPaneName = () => {
   if (!TMUX_OK) return

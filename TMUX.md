@@ -74,7 +74,7 @@ All in `link-bridge/` (macOS / Linux, need tmux):
 
 `tmux-radar.sh` and `install.sh` turn on `set-titles`: a tab shows a dot for each kind of AI in the window (🟠 Claude, 🟢 Codex, 🔵 agy) and the tmux session name, and follows renames.
 
-Each pane shows its name and code (`host %494`) on top, coloured by AI: Claude orange, Codex green, agy blue. Double-click the name to rename the pane; `/rename` in Claude renames it too.
+Each pane shows its name and code (`host %494`) on top, coloured by AI: Claude orange, Codex green, agy blue. To rename the session (and its tab) click **rename** in Radar or double-click the session name at the bottom left. Double-click a pane's name to rename the pane; `/rename` in Claude renames it too.
 
 Outside tmux each CLI writes its own title, so turn that off and use the script: Claude `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, Codex `-c 'tui.terminal_title=[]'`, agy `"title": {"type": "command", "command": "<path>/ai-tab-title.py agy"}` in `~/.gemini/antigravity-cli/settings.json`.
 

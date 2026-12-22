@@ -38,6 +38,27 @@ const HEAL_GAP_MS = 60 * 1000
 // RADAR_PASSIVE=1: a view-only Radar for extra tmux sessions. It shows everything but never starts the phone agent
 // or lan.mjs, so only the Radar in session "main" keeps them alive and two Radars never fight.
 const PASSIVE = process.env.RADAR_PASSIVE === '1'
+// Many Radars can be open, but only one (the leader) does the shared, heavy work: account usage (`agy usage` boots all
+// of agy's MCP servers), keeping the phone agent and LAN link alive, and "needs you" notifications. The others read its
+// results. The leader renews a small file every tick; if it dies, another Radar takes over within LEADER_STALE_MS.
+const LEADER_STALE_MS = 15 * 1000
+export function claimLeader({ file = path.join(LINK_HOME, 'radar-leader.json'), pid = process.pid, now = Date.now(), alive = pidAlive } = {}) {
+  let cur = null
+  try { cur = JSON.parse(fs.readFileSync(file, 'utf8')) } catch {}
+  if (cur && cur.pid !== pid && now - cur.at < LEADER_STALE_MS && alive(cur.pid)) return false
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify({ pid, at: now }))
+    fs.renameSync(tmp, file)
+    return JSON.parse(fs.readFileSync(file, 'utf8')).pid === pid // two that claim at once: the last one written wins
+  } catch { return false }
+}
+function pidAlive(pid) { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
+let leader = false
+let usageAskedAt = 0
+const USAGE_EVERY_MS = 5 * 60 * 1000
+const lastAskedAt = () => { try { return fs.statSync(path.join(LINK_HOME, 'accounts-asked')).mtimeMs } catch { return 0 } }
 const WIN = process.platform === 'win32'
 
 // ---------- pure helpers (tested) ----------
@@ -113,6 +134,17 @@ export const fit = (s, w) => fitCells(s, w)
 // ---------- shell ----------
 const run = (cmd, args, timeout = 4000, opts = {}) => new Promise(r => execFile(cmd, args, { timeout, ...opts }, (e, out) => r(e ? '' : String(out))))
 
+// Like run, but keeps what was printed before a failure (a chain of tmux commands stops at the first pane that is gone).
+const runPartial = (cmd, args, timeout = 4000) => new Promise(r => execFile(cmd, args, { timeout, maxBuffer: 8 << 20 }, (e, out) => r(String(out || ''))))
+
+// The last lines of many panes from ONE tmux process: pane -> text. A pane that vanished is simply missing.
+const CAPTURE_END = '@@ai-link-pane-end@@'
+export const captureArgs = panes => panes.flatMap((p, i) => [...(i ? [';'] : []), 'capture-pane', '-p', '-t', p, '-S', '-20', ';', 'display-message', '-p', CAPTURE_END])
+export const parseCaptures = (panes, text) => {
+  const parts = String(text || '').split(`${CAPTURE_END}\n`)
+  return new Map(panes.slice(0, parts.length - 1).map((p, i) => [p, parts[i]]))
+}
+
 // ---------- state ----------
 const S = {
   self: process.env.TMUX_PANE || '',
@@ -156,16 +188,29 @@ function readPeers() {
 }
 
 async function scanCrew() {
-  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}\t#{pane_title}'])
+  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}\t#{session_attached}\t#{pane_title}'])
   const peers = readPeers()
   const crew = []
+  const found = []
   for (const line of out.trim().split('\n')) {
-    const [pane, cmd, where, title] = line.split('\t')
+    const [pane, cmd, where, attached, title] = line.split('\t')
+    if (pane && pane === S.self) S.watched = attached !== '0'
     if (!pane || pane === S.self) continue
     const peer = peers.get(pane)
     if (!peer && !AI_CMD.test(cmd || '')) continue
     const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : String(cmd || '').replace(/-real$/i, '').toLowerCase())
-    const text = await run('tmux', ['capture-pane', '-p', '-t', pane, '-S', '-20'])
+    found.push({ pane, where, title, peer, cli })
+  }
+  // One capture call for all panes. If it stops at a pane that just closed, ask again without that pane.
+  const texts = new Map()
+  for (let left = found.map(f => f.pane), i = 0; left.length && i < 5; i++) {
+    const got = parseCaptures(left, await runPartial('tmux', captureArgs(left)))
+    for (const [p, t] of got) texts.set(p, t)
+    left = left.slice(got.size + 1)
+  }
+  for (const { pane, where, title, peer, cli } of found) {
+    const text = texts.get(pane)
+    if (text === undefined) continue
     const { state, hash } = paneState(text, S.hashes.get(pane))
     S.hashes.set(pane, hash)
     const prev = S.states.get(pane)
@@ -178,7 +223,7 @@ async function scanCrew() {
       // RING_MIN_WORK_MS counts as finished, and every radar shares one per-pane cooldown so several radars never repeat it.
       const worked = prev.state === 'working' ? Date.now() - prev.since : 0
       // Each AI now sends its own "finished" notification (ai-notify, from its instructions); the radar only rings for "needs you".
-      if (!PASSIVE && state === 'waiting' && claimRing(pane)) {
+      if (leader && state === 'waiting' && claimRing(pane)) {
         notifyCrew({ cli, name: peer?.name || cli, state, title, pane, where })
       }
     }
@@ -327,6 +372,7 @@ async function agyLiveEmail() {
 const readAgyEmails = () => { try { return JSON.parse(fs.readFileSync(path.join(os.homedir(), '.ai-link', 'agy-emails.json'), 'utf8')) || {} } catch { return {} } }
 
 async function sampleAiUsage() {
+  try { fs.writeFileSync(path.join(LINK_HOME, 'accounts-asked'), '') } catch {}
   S.codexByAcc = Object.fromEntries(accountHomes('codex').map(h => [h.account, readCodexUsage(h.dir)]))
   S.inTmux = await scanTmuxAccounts()
   await refreshAgySaved()
@@ -342,6 +388,12 @@ async function sampleAiUsage() {
   rebuildAccounts()
   writeCache(S.accounts)
 }
+// Not the leader: show what the leader wrote.
+function adoptAccounts() {
+  S.accounts = readCache()
+  S.inTmux = new Set(S.accounts.filter(a => a.inTmux).map(a => `${a.cli}:${a.account}`))
+  S.agySaved = S.accounts.filter(a => a.cli === 'agy').map(a => a.account)
+}
 
 async function checkRelay({ heal = true, force = false } = {}) {
   const R = S.relay
@@ -352,7 +404,7 @@ async function checkRelay({ heal = true, force = false } = {}) {
     return
   }
   R.agent = await running('cloud-agent.mjs')
-  if ((!R.agent && heal && !PASSIVE && Date.now() - R.healedAt > HEAL_GAP_MS) || force) {
+  if ((!R.agent && heal && leader && Date.now() - R.healedAt > HEAL_GAP_MS) || force) {
     if (force) await (WIN ? run('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*cloud-agent.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]) : run('pkill', ['-f', 'cloud-agent.mjs']))
     startScript('cloud-agent.mjs', 'cloud-agent.log')
     R.healedAt = Date.now()
@@ -459,7 +511,7 @@ async function checkLan() {
   L.key = fs.existsSync(path.join(LINK_HOME, 'lan.key'))
   if (!L.key) return
   L.running = await running('lan.mjs')
-  if (!PASSIVE && !L.running && Date.now() - L.healedAt > HEAL_GAP_MS) {
+  if (leader && !L.running && Date.now() - L.healedAt > HEAL_GAP_MS) {
     startScript('lan.mjs', 'lan.log')
     L.healedAt = Date.now()
     L.running = true
@@ -497,10 +549,10 @@ export const CONTROLS = [
 let killArmed = 0
 async function control(action) {
   if (action === 'rename-session') {
-    const sess = S.self ? (await run('tmux', ['display-message', '-p', '-t', S.self, '#{session_name}'])).trim() : ''
-    const client = sess ? (await run('tmux', ['list-clients', '-t', sess, '-F', '#{client_name}'])).split('\n').map(l => l.trim()).find(Boolean) : ''
+    // One call for both (session names cannot hold a tab), so the prompt opens before the person starts typing.
+    const [sess = '', client = ''] = S.self ? (await run('tmux', ['list-clients', '-t', S.self, '-F', '#{session_name}\t#{client_name}'])).split('\n')[0].split('\t') : []
     const cmd = sess ? `rename-session -t "${sess}" '%%'` : "rename-session '%%'"
-    await run('tmux', ['command-prompt', ...(client ? ['-t', client] : []), '-I', sess || '#S', '-p', 'session name:', cmd])
+    await run('tmux', ['command-prompt', ...(client ? ['-t', client] : []), '-p', `rename ${sess || '#S'} to:`, cmd])
     S.flash = 'rename session'
     S.flashAt = Date.now()
     return
@@ -865,17 +917,29 @@ async function main() {
     if (busy) return
     busy = true
     try {
+      const was = leader
+      leader = !PASSIVE && claimLeader()
+      if (leader && !was) adoptAccounts() // start from what the last leader knew
+      // Followers scan every other tick; one in a session nobody is looking at, every tenth.
+      if (!leader && n % (S.watched === false ? 10 : 2) !== 0) return
       sampleCpu()
       await scanCrew()
+      if (!leader && S.watched === false) return
       readTasks()
       S.usage = readUsage()
-      rebuildAccounts()
-      if (n % 5 === 0) await sampleInfo()
-      if (n % 10 === 0) await sampleSlow()
-      if (n % 80 === 2) sampleAiUsage().then(draw).catch(() => {}) // about every 2 minutes; agy usage takes a few seconds
-      if (n % 4 === 0) await sampleGit()
-      if (n % 7 === 0) await checkRelay()
-      if (n % 7 === 3) await checkLan()
+      if (leader) rebuildAccounts()
+      else adoptAccounts()
+      if (n % 10 === 0) await sampleInfo()
+      if (n % 20 === 0) await sampleSlow()
+      // agy usage boots all of agy's MCP servers (seconds of CPU), so only the leader asks, every 5 minutes. The time is
+      // kept in a file, so a restarted Radar or a new leader does not ask again right away.
+      if (leader && Date.now() - Math.max(usageAskedAt, lastAskedAt()) > USAGE_EVERY_MS) {
+        usageAskedAt = Date.now()
+        sampleAiUsage().then(draw).catch(() => {})
+      }
+      if (n % 10 === 0) await sampleGit()
+      if (n % 14 === 0) await checkRelay()
+      if (n % 14 === 6) await checkLan()
       const room = latestRoom()
       if (S.room && room && room.id === S.room.id && S.room.status !== 'done' && room.status === 'done') {
         out.write('\x07')

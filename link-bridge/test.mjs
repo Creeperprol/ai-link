@@ -1357,6 +1357,23 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   assert.ok(!tmuxAfter.includes('set-titles-string'))
 })
 
+test('radar.mjs: one leader at a time, takes over when it is gone; one capture call for all panes', async () => {
+  const { claimLeader, captureArgs, parseCaptures } = await import('./radar.mjs')
+  const file = path.join(HOME, 'leader', 'radar-leader.json')
+  const alive = () => true
+  assert.equal(claimLeader({ file, pid: 1, now: 1000, alive }), true)
+  assert.equal(claimLeader({ file, pid: 2, now: 2000, alive }), false, 'a live leader keeps the job')
+  assert.equal(claimLeader({ file, pid: 1, now: 9000, alive }), true, 'the leader renews')
+  assert.equal(claimLeader({ file, pid: 2, now: 10000, alive: () => false }), true, 'a dead leader is replaced at once')
+  assert.equal(claimLeader({ file, pid: 1, now: 26000, alive }), true, 'so is one that stopped renewing')
+  assert.equal(captureArgs(['%1', '%2']).filter(a => a === 'capture-pane').length, 2)
+  const end = '@@ai-link-pane-end@@\n'
+  const all = parseCaptures(['%1', '%2'], `a\n${end}b\n${end}`)
+  assert.deepEqual([...all], [['%1', 'a\n'], ['%2', 'b\n']])
+  // %2 closed: tmux stops there, so only %1 is known and nothing is invented for %2.
+  assert.deepEqual([...parseCaptures(['%1', '%2', '%3'], `a\n${end}`).keys()], ['%1'])
+})
+
 test('ai-tab-title.py names tabs with a coloured dot and a short clean name', async t => {
   if (process.platform === 'win32') return
   const { spawnSync } = await import('node:child_process')
