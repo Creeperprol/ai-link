@@ -14,6 +14,8 @@ Contract: `ai-mac/CONTRACT.md` (§27 chat commands, §28 multi-machine). Audits:
 ## State
 - Done + pushed (`9c9a562`): multi-session `team.mjs list --all`, LinkOffice live `TmuxWorkspaceView` + size-sync/controls, iPhone separated tmux session floors + session rename, Radar rename, atomic writes in `link-bridge`, iPhone Night palette.
 - Done: neither side pane opens by itself any more (`/link` = Sessions, `/usage-bar` = Usage). Background music code on Mac + iPhone; `bgm.caf` itself is NOT in git until its source/licence is in `Sounds/CREDITS.md` (the apps stay silent without it). Also account subscription plan badges (`Pro`, `Free`, `AI Pro`, `Starter`) across Radar/bridge/Mac/iPhone, Radar `rename` client-target fix.
+- Done: Terminal tab/window title = tmux session name only (`set-titles` in tmux-radar.sh/install.sh, `terminal-simple-title.sh` makes a `<profile> Simple` Terminal profile). This Mac uses `Clear Dark Simple`; `Clear Dark` is untouched.
+- Known bug: a long `link_assign` task can reach an agy pane cut off mid-sentence; put long specs in a file and assign the path.
 - Active tmux session renamed `25` → `ai-link`. Workers: `agy-1` (`%293`, agy 4), `agy-2` (`%292`, agy 4, window `ai-link:25`), `codex-runner` (`%114`, command runner), `codex-2` (`%439`).
 - Checks: Mac `bash ai-mac/Scripts/build-app.sh` = Build complete + installed; `node --test --test-name-pattern="subscription plan|rename-session" link-bridge/test.mjs` = pass; iPhone simulator-SDK build OK.
 - Not verified: anything on the phone (new build never installed), live two-Mac relay run, relay `worker.mjs` deploy for `rename-session`.

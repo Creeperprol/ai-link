@@ -1303,6 +1303,10 @@ test('tmux-radar.sh validates args, resolves symlinks, and adds Radar without du
   assert.equal(spawnSync('bash', [radarSh, '-L', sock, '--sidebar', 'plain'], { encoding: 'utf8' }).status, 0)
   const plainPanes = spawnSync('tmux', ['-L', sock, 'list-panes', '-s', '-t', '=plain:', '-F', '#{pane_title}\t#{pane_start_command}'], { encoding: 'utf8' }).stdout
   assert.equal(plainPanes.trim().split('\n').filter(l => l.includes('radar')).length, 0)
+
+  // Global terminal title options keep the Terminal tab/window title synced to the tmux session name.
+  assert.equal(spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles'], { encoding: 'utf8' }).stdout.trim(), 'on')
+  assert.equal(spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles-string'], { encoding: 'utf8' }).stdout.trim(), '#S')
 })
 
 test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uninstalls cleanly', async t => {
@@ -1328,6 +1332,8 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   const tmux1 = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
   assert.ok(zsh1.includes('# user zshrc') && zsh1.includes('tmux-radar --auto'))
   assert.ok(tmux1.includes('# user tmux') && tmux1.includes('tmux-radar.sh'))
+  assert.ok(tmux1.includes('set -g set-titles on'))
+  assert.ok(tmux1.includes("set -g set-titles-string '#S'"))
 
   // Idempotent on second run.
   const run2 = spawnSync('bash', [installSh, '--no-start', '--skip-mcp'], { env, encoding: 'utf8' })
@@ -1343,6 +1349,75 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   const tmuxAfter = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
   assert.ok(zshAfter.includes('# user zshrc') && !zshAfter.includes('# >>> ai-link radar >>>'))
   assert.ok(tmuxAfter.includes('# user tmux') && !tmuxAfter.includes('# >>> ai-link radar >>>'))
+  assert.ok(!tmuxAfter.includes('set -g set-titles on'))
+  assert.ok(!tmuxAfter.includes("set -g set-titles-string '#S'"))
+})
+
+test('terminal-simple-title.sh dry run copies the profile with a plain title', async t => {
+  if (process.platform !== 'darwin') return
+  const { spawnSync } = await import('node:child_process')
+  const script = new URL('./terminal-simple-title.sh', import.meta.url).pathname
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'term-simple-title-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+  const makePlist = (name, defaultProfile, profileDict) => {
+    const p = path.join(tmp, name)
+    const payload = JSON.stringify({ 'Default Window Settings': defaultProfile, 'Window Settings': profileDict })
+    const py = 'import json, plistlib, sys; plistlib.dump(json.loads(sys.argv[2]), open(sys.argv[1], "wb"))'
+    const r = spawnSync('python3', ['-c', py, p, payload], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    return p
+  }
+
+  const out1 = path.join(tmp, 'out1')
+  const plist1 = makePlist('basic.plist', 'Basic', {
+    Basic: {
+      name: 'Basic',
+      type: 'Window Settings',
+      ShowActiveProcessInTitle: true,
+      ShowDimensionsInTitle: true,
+      ShowActiveProcessInTabTitle: true,
+      ShowComponentsWhenTabHasCustomTitle: true,
+      FontAntialias: true,
+    },
+  })
+  const run1 = spawnSync('bash', [script, '--dry-run', '--out', out1, '--plist', plist1], { encoding: 'utf8' })
+  assert.equal(run1.status, 0, run1.stderr)
+  const written = path.join(out1, 'Basic Simple.terminal')
+  assert.ok(fs.existsSync(written))
+  const readJson = spawnSync('python3', ['-c', 'import json, plistlib, sys; print(json.dumps(plistlib.load(open(sys.argv[1], "rb"))))', written], { encoding: 'utf8' })
+  assert.equal(readJson.status, 0, readJson.stderr)
+  const prof = JSON.parse(readJson.stdout)
+  assert.equal(prof.name, 'Basic Simple')
+  assert.equal(prof.type, 'Window Settings')
+  assert.equal(prof.FontAntialias, true)
+  for (const key of [
+    'ShowActiveProcessInTitle', 'ShowActiveProcessArgumentsInTitle',
+    'ShowRepresentedURLInTitle', 'ShowRepresentedURLPathInTitle',
+    'ShowDimensionsInTitle', 'ShowShellCommandInTitle',
+    'ShowTTYNameInTitle', 'ShowWindowSettingsNameInTitle',
+    'ShowCommandKeyInTitle', 'ShowActiveProcessInTabTitle',
+    'ShowActiveProcessArgumentsInTabTitle', 'ShowRepresentedURLInTabTitle',
+    'ShowRepresentedURLPathInTabTitle', 'ShowTTYNameInTabTitle',
+    'ShowComponentsWhenTabHasCustomTitle',
+  ]) {
+    assert.equal(prof[key], false, `expected ${key} to be false`)
+  }
+
+  // Already-Simple profile produces no new .terminal file.
+  const out2 = path.join(tmp, 'out2')
+  const plist2 = makePlist('simple.plist', 'Basic Simple', { 'Basic Simple': { name: 'Basic Simple', type: 'Window Settings' } })
+  const run2 = spawnSync('bash', [script, '--dry-run', '--out', out2, '--plist', plist2], { encoding: 'utf8' })
+  assert.equal(run2.status, 0, run2.stderr)
+  assert.match(run2.stdout, /already-simple: Basic Simple/)
+  assert.deepEqual(fs.readdirSync(out2), [])
+
+  // Missing profile dict exits 1 with a clear message.
+  const out3 = path.join(tmp, 'out3')
+  const plist3 = makePlist('missing.plist', 'Ghost', {})
+  const run3 = spawnSync('bash', [script, '--dry-run', '--out', out3, '--plist', plist3], { encoding: 'utf8' })
+  assert.equal(run3.status, 1)
+  assert.match(run3.stderr, /Ghost/)
 })
 
 test('picker renderUsage shows claude accounts and agy groups', async () => {

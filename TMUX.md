@@ -69,6 +69,9 @@ All in `link-bridge/` (macOS / Linux, need tmux):
 | `./link-grid.sh -d <trusted folder> -n 8 -m mix -a` | Up to 8 tiled Codex / agy workers named `codex-1`, `agy-2`, ... |
 | `./big-grid.sh` | 3 x 4 grid of Codex, Claude and agy plus one tall `claude-big` |
 | `./picker.sh` | Just the session picker, in a narrow window on the left |
+| `./terminal-simple-title.sh` | macOS only: creates and applies a `<profile> Simple` Terminal profile so tab/window titles show only the tmux session name |
+
+`tmux-radar.sh` and `install.sh` enable `set-titles on` with `set-titles-string '#S'` so macOS Terminal titles track the current tmux session name and follow renames.
 
 Grid workers run with their approval and sandbox bypass flags, so only point them at folders you trust.
 

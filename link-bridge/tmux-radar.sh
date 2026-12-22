@@ -191,6 +191,8 @@ install_hooks() {
   t bind-key N command-prompt -p 'pane name:' "set-option -p @link_name '%%'"
   t set-option -g pane-border-status top
   t set-option -g pane-border-format ' #{?@link_name,#{@link_name},#{pane_index}: #{pane_title}} '
+  t set-option -g set-titles on
+  t set-option -g set-titles-string '#S'
 }
 
 if [ -n "$SIDEBAR" ]; then

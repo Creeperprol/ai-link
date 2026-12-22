@@ -158,6 +158,8 @@ fi
 step "Configuring tmux (~/.tmux.conf)"
 TMUX_BLOCK="$MARKER_START
 set -g mouse on
+set -g set-titles on
+set -g set-titles-string '#S'
 set-hook -g session-created \"run-shell \\\"'$RADAR_SH' --sidebar '#{session_name}'\\\"\"
 $MARKER_END"
 upsert_block "$HOME/.tmux.conf" "$TMUX_BLOCK" 0
