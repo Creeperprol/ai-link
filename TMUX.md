@@ -70,8 +70,13 @@ All in `link-bridge/` (macOS / Linux, need tmux):
 | `./big-grid.sh` | 3 x 4 grid of Codex, Claude and agy plus one tall `claude-big` |
 | `./picker.sh` | Just the session picker, in a narrow window on the left |
 | `./terminal-simple-title.sh` | macOS only: creates and applies a `<profile> Simple` Terminal profile so tab/window titles show only the tmux session name |
+| `./ai-tab-title.py` | Tab names outside tmux: `set <claude\|codex\|agy> [name]`, `clear`; also the agy `title` command and a Claude status line helper |
 
-`tmux-radar.sh` and `install.sh` enable `set-titles on` with `set-titles-string '#S'` so macOS Terminal titles track the current tmux session name and follow renames.
+`tmux-radar.sh` and `install.sh` turn on `set-titles`: a tab shows a dot for each kind of AI in the window (🟠 Claude, 🟢 Codex, 🔵 agy) and the tmux session name, and follows renames.
+
+Each pane shows its name and code (`host %494`) on top, coloured by AI: Claude orange, Codex green, agy blue. Double-click the name to rename the pane; `/rename` in Claude renames it too.
+
+Outside tmux each CLI writes its own title, so turn that off and use the script: Claude `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, Codex `-c 'tui.terminal_title=[]'`, agy `"title": {"type": "command", "command": "<path>/ai-tab-title.py agy"}` in `~/.gemini/antigravity-cli/settings.json`.
 
 Grid workers run with their approval and sandbox bypass flags, so only point them at folders you trust.
 

@@ -1306,7 +1306,11 @@ test('tmux-radar.sh validates args, resolves symlinks, and adds Radar without du
 
   // Global terminal title options keep the Terminal tab/window title synced to the tmux session name.
   assert.equal(spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles'], { encoding: 'utf8' }).stdout.trim(), 'on')
-  assert.equal(spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles-string'], { encoding: 'utf8' }).stdout.trim(), '#S')
+  assert.equal(spawnSync('tmux', ['-L', sock, 'display-message', '-p', '-t', '=plain:', '#{E:set-titles-string}'], { encoding: 'utf8' }).stdout.trim(), 'plain', 'no AI: just the name')
+  const border = spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'pane-border-format'], { encoding: 'utf8' }).stdout.trim()
+  assert.ok(fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8').includes(border), 'server.mjs and tmux-radar.sh set the same pane name format')
+  const titleFormat = spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles-string'], { encoding: 'utf8' }).stdout
+  assert.ok(['🟠', '🟢', '🔵'].every(d => titleFormat.includes(d)))
 })
 
 test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uninstalls cleanly', async t => {
@@ -1333,7 +1337,7 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   assert.ok(zsh1.includes('# user zshrc') && zsh1.includes('tmux-radar --auto'))
   assert.ok(tmux1.includes('# user tmux') && tmux1.includes('tmux-radar.sh'))
   assert.ok(tmux1.includes('set -g set-titles on'))
-  assert.ok(tmux1.includes("set -g set-titles-string '#S'"))
+  assert.match(tmux1, /set -g set-titles-string '.*🟠.*🟢.*🔵.*#S'/)
 
   // Idempotent on second run.
   const run2 = spawnSync('bash', [installSh, '--no-start', '--skip-mcp'], { env, encoding: 'utf8' })
@@ -1350,7 +1354,33 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   assert.ok(zshAfter.includes('# user zshrc') && !zshAfter.includes('# >>> ai-link radar >>>'))
   assert.ok(tmuxAfter.includes('# user tmux') && !tmuxAfter.includes('# >>> ai-link radar >>>'))
   assert.ok(!tmuxAfter.includes('set -g set-titles on'))
-  assert.ok(!tmuxAfter.includes("set -g set-titles-string '#S'"))
+  assert.ok(!tmuxAfter.includes('set-titles-string'))
+})
+
+test('ai-tab-title.py names tabs with a coloured dot and a short clean name', async t => {
+  if (process.platform === 'win32') return
+  const { spawnSync } = await import('node:child_process')
+  const script = new URL('./ai-tab-title.py', import.meta.url).pathname
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tab-title-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const run = (args, { input = '', env = {} } = {}) => {
+    const tty = path.join(tmp, 'tty')
+    fs.writeFileSync(tty, '')
+    const { TMUX, ...rest } = process.env
+    const r = spawnSync('python3', [script, ...args], { cwd: tmp, input, env: { ...rest, AI_TAB_TTY: tty, ...env }, encoding: 'utf8' })
+    return { status: r.status, out: r.stdout.trim(), tty: fs.readFileSync(tty, 'utf8') }
+  }
+  const osc = s => `\x1b]0;${s}\x07`
+  assert.equal(run(['set', 'codex', 'api']).tty, osc('🟢 api'))
+  assert.equal(run(['set', 'claude']).tty, osc(`🟠 Claude · ${path.basename(tmp)}`))
+  assert.equal(run(['claude'], { input: JSON.stringify({ session_name: 'Fix login' }) }).tty, osc('🟠 Fix login'))
+  assert.equal(run(['claude'], { input: JSON.stringify({ session_name: 'a\x1b]0;b\x07c' }) }).tty, osc('🟠 a ]0;b c'), 'control characters never reach the terminal')
+  assert.equal(run(['agy'], { input: JSON.stringify({ conversation_title: 'x'.repeat(60) }) }).out, `🔵 ${'x'.repeat(31)}…`)
+  assert.equal(run(['agy'], { input: 'not json' }).status, 0)
+  // Inside tmux the session name is the title.
+  assert.equal(run(['set', 'agy'], { env: { TMUX: 'x' } }).tty, '')
+  assert.equal(run(['agy'], { input: '{}', env: { TMUX: 'x' } }).out, 'agy')
+  assert.equal(run(['nope']).status, 2)
 })
 
 test('terminal-simple-title.sh dry run copies the profile with a plain title', async t => {

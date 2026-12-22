@@ -48,7 +48,8 @@ const showName = name => {
   // LINK_HOME set = a test with made-up pane ids: never touch the real tmux server then.
   if (!/^%\d+$/.test(PANE) || name === shownName || process.env.LINK_HOME) return
   shownName = name
-  const fmt = ' #{?@link_name,#{@link_name},#{pane_index}: #{pane_title}} '
+  // Name colour by CLI: Claude orange, Codex green, agy blue (same as the tab dots). Same format in tmux-radar.sh.
+  const fmt = ' #{?#{m:*claude*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:[0-9]*.[0-9]*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:*codex*,#{pane_current_command}},#[fg=colour41]#[bold],#{?#{m:*agy*,#{pane_current_command}},#[fg=colour39]#[bold],}}}}#{?@link_name,#{@link_name},#{pane_title}}#[default] #[fg=colour245]#{pane_id}#[default] '
   execFile('tmux', ['set-option', '-p', '-t', PANE, '@link_name', name], () => {})
   execFile('tmux', ['set-option', '-g', 'pane-border-format', fmt], () => {})
   execFile('tmux', ['set-option', '-g', 'pane-border-status', 'top'], () => {})

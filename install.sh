@@ -159,7 +159,7 @@ step "Configuring tmux (~/.tmux.conf)"
 TMUX_BLOCK="$MARKER_START
 set -g mouse on
 set -g set-titles on
-set -g set-titles-string '#S'
+set -g set-titles-string '#{?#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }}},🟠,}#{?#{m:*codex*,#{P:#{pane_current_command} }},🟢,}#{?#{m:*agy*,#{P:#{pane_current_command} }},🔵,}#{?#{||:#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }},#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{||:#{m:*codex*,#{P:#{pane_current_command} }},#{m:*agy*,#{P:#{pane_current_command} }}}}}, ,}#S'
 set-hook -g session-created \"run-shell \\\"'$RADAR_SH' --sidebar '#{session_name}'\\\"\"
 $MARKER_END"
 upsert_block "$HOME/.tmux.conf" "$TMUX_BLOCK" 0

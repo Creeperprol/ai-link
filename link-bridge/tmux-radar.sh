@@ -189,10 +189,13 @@ install_hooks() {
   t set-hook -g client-attached "run-shell \"tmux${sock_arg} set-option -t '#{session_name}' destroy-unattached on\""
   # prefix + N names the current pane; the AI session in it takes the name too (link bridge reads @link_name).
   t bind-key N command-prompt -p 'pane name:' "set-option -p @link_name '%%'"
+  # Double-click a pane's name to rename that pane (also works with the prefix keys turned off).
+  t bind-key -T root DoubleClick1Border select-pane -t = '\;' command-prompt -I '#{@link_name}' -p 'pane name:' "set-option -p @link_name '%%'"
   t set-option -g pane-border-status top
-  t set-option -g pane-border-format ' #{?@link_name,#{@link_name},#{pane_index}: #{pane_title}} '
+  t set-option -g pane-border-format ' #{?#{m:*claude*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:[0-9]*.[0-9]*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:*codex*,#{pane_current_command}},#[fg=colour41]#[bold],#{?#{m:*agy*,#{pane_current_command}},#[fg=colour39]#[bold],}}}}#{?@link_name,#{@link_name},#{pane_title}}#[default] #[fg=colour245]#{pane_id}#[default] '
   t set-option -g set-titles on
-  t set-option -g set-titles-string '#S'
+  # Title: a dot per kind of AI in the window (🟠 Claude, 🟢 Codex, 🔵 agy), then the session name.
+  t set-option -g set-titles-string '#{?#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }}},🟠,}#{?#{m:*codex*,#{P:#{pane_current_command} }},🟢,}#{?#{m:*agy*,#{P:#{pane_current_command} }},🔵,}#{?#{||:#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }},#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{||:#{m:*codex*,#{P:#{pane_current_command} }},#{m:*agy*,#{P:#{pane_current_command} }}}}}, ,}#S'
 }
 
 if [ -n "$SIDEBAR" ]; then

@@ -1162,9 +1162,9 @@ const ANSI = {
 }
 
 const CLI_COLOR = {
-  claude: ANSI.cyan,
-  codex: ANSI.green,
-  agy: ANSI.magenta,
+  claude: '\x1b[38;5;208m', // same colours as the tab dots and pane names
+  codex: '\x1b[38;5;41m',
+  agy: '\x1b[38;5;39m',
   tmux: ANSI.yellow,
 }
 

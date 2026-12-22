@@ -374,6 +374,20 @@ test('a host rename is remembered for the session', async ($, on) => {
   expect(store.get('name:aaaa1111-0000')).toBe('worker one')
 })
 
+test('/rename also names the tmux pane, with nothing tmux could read as a format', async ($, on) => {
+  const ran: string[][] = []
+  stand(on, [], new Map())
+  on('command.run', () => ({ text: 'renamed' }))
+  on('process.run', (_$: any, e: any) => {
+    const argv = (e.argv ?? e.command ?? e.args) as string[]
+    ran.push(argv)
+    return { value: { exitCode: 0, stdout: String(argv).includes('$TMUX_PANE') ? '%7' : '', stderr: '' } }
+  })
+  await $.session.start({ source: 'startup', cwd: '/work/me' } as any)
+  await $.command.run({ command: 'rename', args: 'my #{pane} name' } as any)
+  expect(ran.find(a => a[0] === 'tmux' && a.includes('@link_name'))).toEqual(['tmux', 'set-option', '-p', '-t', '%7', '@link_name', 'my-pane-name'])
+})
+
 const OTHER2 = { id: 'cccc3333-0000', name: 'other-cccc', cwd: '/work/other2', seen: 3600000 }
 
 test('/assign auto gives each task to the least-loaded worker', async ($, on) => {

@@ -163,6 +163,18 @@ async function announce($: any, who: Me, cwd: string) {
   await $.store.set(`peer:${who.id}`, peer)
 }
 
+// Puts a /rename on the tmux pane's label too: the pane border and the link bridge both read @link_name.
+async function labelPane($: any, name: string) {
+  const pane = await paneOf($)
+  const label = name.trim().replace(/[\s#{}'"`$;\\]+/g, '-').slice(0, 40)
+  if (!pane || !label) return
+  try {
+    await $.process.run(['tmux', 'set-option', '-p', '-t', pane, '@link_name', label])
+  } catch {
+    // the label is cosmetic
+  }
+}
+
 // `me` is set at session.start; after a plugin reload that hook has not rerun, so build it on demand.
 async function getMe($: any): Promise<Me | null> {
   const known = await read($, me)
@@ -1220,6 +1232,7 @@ export const register: Register = (on, options) => {
           const who = await getMe($)
           if (h && name && who) {
             await $.command.run({ command: 'rename', args: name })
+            await labelPane($, name)
             const renamed: Me = { id: who.id, name }
             await $.store.set(`name:${who.id}`, renamed.name)
             await update($, me, () => renamed)
@@ -1275,6 +1288,7 @@ export const register: Register = (on, options) => {
     try {
       const who = await getMe($)
       const t = e.args.trim()
+      if (t) await labelPane($, t)
       if (who && t && !options.name && who.name !== t) {
         const renamed: Me = { id: who.id, name: t }
         await $.store.set(`name:${who.id}`, renamed.name)
