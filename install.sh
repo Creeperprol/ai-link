@@ -105,6 +105,8 @@ LOCAL_BIN="$HOME/.local/bin"
 TARGET_LINK="$LOCAL_BIN/tmux-radar"
 PICKER_SH="$BRIDGE/picker.sh"
 PICKER_LINK="$LOCAL_BIN/picker"
+AI_SH="$BRIDGE/ai"
+AI_LINK="$LOCAL_BIN/ai"
 
 if [ "$UNINSTALL" = 1 ]; then
   step "Uninstalling AI Link Radar hooks"
@@ -127,6 +129,9 @@ if [ "$UNINSTALL" = 1 ]; then
   if [ -L "$PICKER_LINK" ] && [ "$(readlink "$PICKER_LINK" || true)" = "$PICKER_SH" ]; then
     if [ "$DRY" = 1 ]; then note "[dry-run] remove symlink $PICKER_LINK"; else rm -f "$PICKER_LINK"; note "removed $PICKER_LINK"; fi
   fi
+  if [ -L "$AI_LINK" ] && [ "$(readlink "$AI_LINK" || true)" = "$AI_SH" ]; then
+    if [ "$DRY" = 1 ]; then note "[dry-run] remove symlink $AI_LINK"; else rm -f "$AI_LINK"; note "removed $AI_LINK"; fi
+  fi
   exit 0
 fi
 
@@ -141,6 +146,7 @@ if [ "$DRY" = 1 ]; then
   note "[dry-run] chmod +x $RADAR_SH"
   note "[dry-run] symlink $TARGET_LINK -> $RADAR_SH"
   note "[dry-run] symlink $PICKER_LINK -> $PICKER_SH"
+  note "[dry-run] symlink $AI_LINK -> $AI_SH"
 else
   chmod +x "$RADAR_SH"
   mkdir -p "$LOCAL_BIN"
@@ -153,13 +159,19 @@ else
   chmod +x "$PICKER_SH" 2>/dev/null || true
   ln -sf "$PICKER_SH" "$PICKER_LINK"
   note "linked $PICKER_LINK -> $PICKER_SH"
+  # `ai` is a short name another program may already have: then the menus still work, only the command is left out.
+  chmod +x "$AI_SH" "$BRIDGE/nap-card.sh" 2>/dev/null || true
+  if [ -e "$AI_LINK" ] && [ "$(readlink "$AI_LINK" || true)" != "$AI_SH" ]; then
+    note "skip $AI_LINK (another program has that name)"
+  else
+    ln -sf "$AI_SH" "$AI_LINK"
+    note "linked $AI_LINK -> $AI_SH"
+  fi
 fi
 
 step "Configuring tmux (~/.tmux.conf)"
 TMUX_BLOCK="$MARKER_START
-set -g mouse on
-set -g set-titles on
-set -g set-titles-string '#{?#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }}},🟠,}#{?#{m:*codex*,#{P:#{pane_current_command} }},🟢,}#{?#{m:*agy*,#{P:#{pane_current_command} }},🔵,}#{?#{||:#{m:*[0-9].[0-9]*,#{P:#{pane_current_command} }},#{||:#{m:*claude*,#{P:#{pane_current_command} }},#{||:#{m:*codex*,#{P:#{pane_current_command} }},#{m:*agy*,#{P:#{pane_current_command} }}}}}, ,}#S'
+source-file '$BRIDGE/ai-link.conf'
 set-hook -g session-created \"run-shell \\\"'$RADAR_SH' --sidebar '#{session_name}'\\\"\"
 $MARKER_END"
 upsert_block "$HOME/.tmux.conf" "$TMUX_BLOCK" 0

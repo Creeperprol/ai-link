@@ -1,0 +1,18 @@
+#!/bin/sh
+# ai <what> [pane]: opens one of the ai-link extras (`ai help` lists them). tmux and buttons start it with a bare PATH, so
+# node and tmux are looked up here.
+self="$0"
+while [ -L "$self" ]; do
+  to="$(readlink "$self")"
+  case "$to" in /*) self="$to" ;; *) self="$(dirname "$self")/$to" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd -P)"
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+export PATH
+[ -x "${NODE_BIN:-}" ] || NODE_BIN="$(command -v node)" || { echo "ai-link needs node (brew install node)" >&2; exit 1; }
+# On a busy Mac node takes a second or two to start: a pop-up says so at once instead of looking dead.
+case "${1:-help}" in
+  copy|shot|wake|wake-all|boot) ;;
+  *) [ -t 1 ] && printf '\n   \342\234\246 one moment...' ;;
+esac
+exec "$NODE_BIN" "$here/ai.mjs" "$@"

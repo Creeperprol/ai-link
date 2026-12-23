@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { typeInto as typeSafely } from './fleet.mjs'
 import crypto from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
 import { ancestors, windowPid, winType } from './proc.mjs'
@@ -48,10 +49,11 @@ const showName = name => {
   // LINK_HOME set = a test with made-up pane ids: never touch the real tmux server then.
   if (!/^%\d+$/.test(PANE) || name === shownName || process.env.LINK_HOME) return
   shownName = name
-  // Name colour by CLI: Claude orange, Codex green, agy blue (same as the tab dots). Same format in tmux-radar.sh.
-  const fmt = ' #{?#{m:*claude*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:[0-9]*.[0-9]*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:*codex*,#{pane_current_command}},#[fg=colour41]#[bold],#{?#{m:*agy*,#{pane_current_command}},#[fg=colour39]#[bold],}}}}#{?@link_name,#{@link_name},#{pane_title}}#[default] #[fg=colour245]#{pane_id}#[default] '
   execFile('tmux', ['set-option', '-p', '-t', PANE, '@link_name', name], () => {})
-  execFile('tmux', ['set-option', '-g', 'pane-border-format', fmt], () => {})
+  // ai-link.conf draws the line with the state and the ≡ button. Without it: the name coloured by CLI (Claude orange,
+  // Codex green, agy blue) and the pane's code.
+  const plain = ' #{?#{m:*claude*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:[0-9]*.[0-9]*,#{pane_current_command}},#[fg=colour208]#[bold],#{?#{m:*codex*,#{pane_current_command}},#[fg=colour41]#[bold],#{?#{m:*agy*,#{pane_current_command}},#[fg=colour39]#[bold],}}}}#{?@link_name,#{@link_name},#{pane_title}}#[default] #[fg=colour245]#{pane_id}#[default] '
+  execFile('tmux', ['show-options', '-gqv', '@border'], (e, out) => execFile('tmux', ['set-option', '-g', 'pane-border-format', String(out || '').trim() ? '#{E:@border}' : plain], () => {}))
   execFile('tmux', ['set-option', '-g', 'pane-border-status', 'top'], () => {})
 }
 let myTty = process.env.LINK_TTY ?? (() => {
@@ -241,10 +243,16 @@ const typeInto = async (peer, line) => {
     return true
   }
   if (peer.pane) {
-    if (await runOk('tmux', ['send-keys', '-t', peer.pane, '-l', '--', line])) {
-      await sleep(WAKE_GAP_MS)
-      return await runOk('tmux', ['send-keys', '-t', peer.pane, 'Enter'])
+    // While the AI shows a question the message waits: Enter would answer it. A line that landed but could not be sent
+    // counts as typed, so it does not arrive twice.
+    let r = await typeSafely(peer.pane, line), typed = false
+    for (let i = 0; i < 360 && (r.why === 'question' || (r.why === 'unsent' && i < 12)); i++) {
+      typed = typed || r.why === 'unsent' || /is in its box/.test(r.message)
+      await sleep(5000)
+      r = await typeSafely(peer.pane, line, { again: typed })
     }
+    if (r.ok || typed || r.why === 'unsent') return true
+    if (r.why === 'question' || r.why === 'limit') return false
   }
   if (peer.tty && peer.tty.startsWith('win:') && process.platform === 'win32') {
     return winType(peer.tty.slice(4), line, WAKE_GAP_MS / 1000)

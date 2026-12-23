@@ -1,6 +1,7 @@
 // Terminal cell width for the sidebar panes (radar, room). Emoji and CJK take two cells, combining marks and joiners
 // none. Counting them as one cell made lines overflow the pane, wrap, and scroll the whole screen down.
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
+// Colours and cursor moves, and links (OSC 8), which tmux passes on in a coloured capture.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
 const ZERO = /[\p{M}​-‏⁠︀-️]/u
 const WIDE = /\p{Emoji_Presentation}/u
 

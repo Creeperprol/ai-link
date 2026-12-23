@@ -19,7 +19,7 @@
 //  - CONTROL: the tmux control panel as click buttons (add pane, split, zoom, resize, kill) on the pane you last used.
 // Keys: y approve the first session that NEEDS YOU, n new Claude window, m meeting room, r restart phone agent, q quit.
 // Mouse: click a CREW row to jump to it.
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -28,6 +28,9 @@ import { fileURLToPath } from 'node:url'
 import { tmuxControlAction, focusedPaneFrom } from './picker.mjs'
 import { latestRoom, MODES, modeOf } from './room.mjs'
 import { fitCells, strWidth } from './width.mjs'
+import { AI_CMD, answer, captureArgs, cliOf, jump, parseCaptures, questionOf } from './fleet.mjs'
+import { keep, letGo } from './keeper.mjs'
+import { currentTheme, fg } from './themes.mjs'
 import { notifyCrew } from './notify.mjs'
 import { accountHomes, accountFromEnv, envFromPs, claudeAccountOf, buildAccounts, readCache, readRemoved, writeCache, agyAccount, agyUsageAccount, parseAgyKeychain, listAllAccounts, nextAccountName, isValidAccountName, accountLaunchCommand, ACCOUNT_CLIS, formatPlan, readClaudePlan } from './accounts.mjs'
 
@@ -62,16 +65,18 @@ const lastAskedAt = () => { try { return fs.statSync(path.join(LINK_HOME, 'accou
 const WIN = process.platform === 'win32'
 
 // ---------- pure helpers (tested) ----------
-export const AI_CMD = /^(claude|codex|agy(?:-real)?|gemini|qwen|aider)$|^\d+\.\d+\.\d+$/i
-// Text an agent shows while it waits for the person (Claude Code, Codex, agy permission prompts).
-const WAITING = /Do you want to|Allow (command|this|once)|Approve\b|\(y\/n\)|\[y\/N\]|Press enter to confirm|❯ 1\. Yes|Waiting for (your )?approval/i
+export { AI_CMD, captureArgs, parseCaptures }
+// Questions of other programs; those of Claude Code, Codex and agy are read by questionOf (fleet.mjs).
+const WAITING = /\(y\/n\)|\[y\/N\]|Press enter to confirm|❯ 1\. Yes|Waiting for (your )?approval/i
 
 export function paneState(text, prevHash) {
   const lines = String(text || '').split('\n').filter(l => l.trim())
   const tail = lines.slice(-15).join('\n')
   const hash = crypto.createHash('md5').update(tail).digest('hex')
   // A permission prompt sits at the very bottom of the screen; only look there, so code on screen never counts.
-  if (WAITING.test(lines.slice(-7).join('\n'))) return { state: 'waiting', hash }
+  const asks = questionOf(text || '')
+  if (asks) return { state: asks.kind === 'limit' ? 'limit' : 'waiting', hash }
+  if (WAITING.test(lines.slice(-4).join('\n'))) return { state: 'waiting', hash }
   return { state: prevHash && prevHash !== hash ? 'working' : 'idle', hash }
 }
 
@@ -137,14 +142,6 @@ const run = (cmd, args, timeout = 4000, opts = {}) => new Promise(r => execFile(
 // Like run, but keeps what was printed before a failure (a chain of tmux commands stops at the first pane that is gone).
 const runPartial = (cmd, args, timeout = 4000) => new Promise(r => execFile(cmd, args, { timeout, maxBuffer: 8 << 20 }, (e, out) => r(String(out || ''))))
 
-// The last lines of many panes from ONE tmux process: pane -> text. A pane that vanished is simply missing.
-const CAPTURE_END = '@@ai-link-pane-end@@'
-export const captureArgs = panes => panes.flatMap((p, i) => [...(i ? [';'] : []), 'capture-pane', '-p', '-t', p, '-S', '-20', ';', 'display-message', '-p', CAPTURE_END])
-export const parseCaptures = (panes, text) => {
-  const parts = String(text || '').split(`${CAPTURE_END}\n`)
-  return new Map(panes.slice(0, parts.length - 1).map((p, i) => [p, parts[i]]))
-}
-
 // ---------- state ----------
 const S = {
   self: process.env.TMUX_PANE || '',
@@ -174,6 +171,14 @@ const S = {
 
 const C = { dim: '\x1b[2m', b: '\x1b[1m', r: '\x1b[0m', g: '\x1b[32m', y: '\x1b[33m', red: '\x1b[31m', c: '\x1b[36m', m: '\x1b[35m', inv: '\x1b[7m' }
 
+// Radar's colours follow the theme picked in the ✦ Menu.
+let themed = ''
+function wearTheme(t = currentTheme()) {
+  if (t.id === themed) return
+  themed = t.id
+  Object.assign(C, { g: fg(t.good), y: fg(t.busy), red: fg(t.alarm), c: fg(t.accent), m: fg(t.accent) })
+}
+
 function readPeers() {
   const byPane = new Map()
   try {
@@ -188,18 +193,20 @@ function readPeers() {
 }
 
 async function scanCrew() {
-  const out = await run('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}\t#{session_attached}\t#{pane_title}'])
+  const out = await run('tmux', ['list-panes', '-a', '-F', ['#{pane_id}', '#{pane_current_command}', '#{session_name}:#{window_index}', '#{session_attached}', '#{@link_name}', '#{@ai_nap}', '#{?@border,#{m:*@border*,#{pane-border-format}},1}', '#{window_id}', '#{pane_title}'].join('\t')])
   const peers = readPeers()
   const crew = []
   const found = []
+  S.wiped = new Set()
   for (const line of out.trim().split('\n')) {
-    const [pane, cmd, where, attached, title] = line.split('\t')
+    const [pane, cmd, where, attached, link, nap, border, window, title] = line.split('\t')
     if (pane && pane === S.self) S.watched = attached !== '0'
+    if (border === '0') S.wiped.add(window)
     if (!pane || pane === S.self) continue
     const peer = peers.get(pane)
+    if (nap) { crew.push({ pane, where, name: link || `${nap} ${pane}`, cli: nap, state: 'nap', since: S.states.get(pane)?.state === 'nap' ? S.states.get(pane).since : Date.now() }); S.states.set(pane, { state: 'nap', since: crew.at(-1).since }); continue }
     if (!peer && !AI_CMD.test(cmd || '')) continue
-    const cli = peer?.cli || (/^\d/.test(cmd) ? 'claude' : String(cmd || '').replace(/-real$/i, '').toLowerCase())
-    found.push({ pane, where, title, peer, cli })
+    found.push({ pane, where, title, peer, cli: peer?.cli || cliOf(cmd), name: link || peer?.name })
   }
   // One capture call for all panes. If it stops at a pane that just closed, ask again without that pane.
   const texts = new Map()
@@ -208,15 +215,15 @@ async function scanCrew() {
     for (const [p, t] of got) texts.set(p, t)
     left = left.slice(got.size + 1)
   }
-  for (const { pane, where, title, peer, cli } of found) {
+  for (const { pane, where, title, cli, name = `${cli} ${pane}` } of found) {
     const text = texts.get(pane)
     if (text === undefined) continue
     const { state, hash } = paneState(text, S.hashes.get(pane))
     S.hashes.set(pane, hash)
     const prev = S.states.get(pane)
-    if (prev && shouldRing(prev.state, state)) {
+    if (prev && prev.state !== 'nap' && shouldRing(prev.state, state)) {
       process.stdout.write('\x07')
-      S.flash = `${peer?.name || cli} ${state === 'waiting' ? 'needs you' : 'finished'}`
+      S.flash = `${name} ${state === 'waiting' ? 'needs you' : 'finished'}`
       S.flashAt = Date.now()
       // Mac notification with the mascot; only the full Radar sends them, so extra (passive) sidebars do not repeat it.
       // A screen that merely changed (a clock, a spinner) looks like "working" for a moment: only a turn that ran
@@ -224,14 +231,14 @@ async function scanCrew() {
       const worked = prev.state === 'working' ? Date.now() - prev.since : 0
       // Each AI now sends its own "finished" notification (ai-notify, from its instructions); the radar only rings for "needs you".
       if (leader && state === 'waiting' && claimRing(pane)) {
-        notifyCrew({ cli, name: peer?.name || cli, state, title, pane, where })
+        notifyCrew({ cli, name, state, title, pane, where })
       }
     }
     const since = prev && prev.state === state ? prev.since : Date.now()
     S.states.set(pane, { state, since })
-    crew.push({ pane, where, name: peer?.name || `${cli} ${pane}`, cli, state, since })
+    crew.push({ pane, where, name, cli, state, since })
   }
-  const order = { waiting: 0, working: 1, idle: 2 }
+  const order = { waiting: 0, working: 1, idle: 2, limit: 3, nap: 4 }
   S.crew = crew.sort((a, z) => order[a.state] - order[z.state] || a.name.localeCompare(z.name))
 }
 
@@ -572,8 +579,7 @@ async function control(action) {
   S.flashAt = Date.now()
 }
 
-const dot = { waiting: `${C.red}${C.b}!`, working: `${C.y}●`, idle: `${C.g}○` }
-const label = { waiting: `${C.red}${C.b}NEEDS YOU`, working: `${C.y}working`, idle: `${C.dim}idle` }
+const dotOf = state => ({ waiting: `${C.red}${C.b}!`, working: `${C.y}●`, idle: `${C.g}○`, limit: `${C.red}⊘`, nap: `${C.dim}z` }[state] || ' ')
 const ago = ms => {
   const s = Math.floor(ms / 1000)
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`
@@ -701,6 +707,21 @@ export function renderAccountPickerView(st, cols, rows) {
   return { text: out.slice(0, H).map(l => fit(l, W)).join('\n'), rowMap: [], buttons }
 }
 
+// The pet in the header. It strolls while AIs work, sleeps when nothing happens, and hops when one needs you.
+export function pet(st, lane, now = Date.now()) {
+  const crew = st.crew || [], some = s => crew.some(c => c.state === s), beat = Math.floor(now / 1500)
+  const [face, extra] = now - (st.petted || 0) < 6000 ? ['=^.^=', `${C.red}♥${C.r}`]
+    : some('waiting') ? [beat % 2 ? '=°o°=' : '=°O°=', `${C.red}${C.b}!${C.r}`]
+      : st.cpu > 0.9 ? ['=>.<=', `${C.c}'${C.r}`]
+        : now - (st.flashAt || 0) < 8000 && /finished/.test(st.flash || '') ? ['\\^o^/', `${C.y}♪${C.r}`]
+          : some('working') ? [beat % 2 ? '=^.^=' : '=^-^=', '~']
+            : ['=-.-=', `${C.dim}${'z'.repeat(1 + (beat % 3))}${C.r}`]
+  const w = 5 + strWidth(extra.replace(/\x1b\[[0-9;]*m/g, '')), room = Math.max(0, lane - w)
+  // Back and forth when it walks; in the middle otherwise.
+  const step = beat % Math.max(1, room * 2), at = /[~]/.test(extra) ? Math.min(step, room * 2 - step) : room >> 1
+  return lane < w ? ' '.repeat(Math.max(0, lane)) : `${' '.repeat(Math.max(0, at))}${C.c}${face}${C.r}${extra}${' '.repeat(Math.max(0, room - Math.max(0, at)))}`
+}
+
 export function render(st, cols, rows, now = Date.now()) {
   if (st.acctPicker) return renderAccountPickerView(st, cols, rows)
   const W = Math.max(16, cols)
@@ -709,12 +730,13 @@ export function render(st, cols, rows, now = Date.now()) {
   const rowMap = []
   const head = t => L.push(`${C.dim}${'─'.repeat(1)} ${C.r}${C.b}${t}${C.r} ${C.dim}${'─'.repeat(Math.max(0, W - t.length - 3))}${C.r}`)
   const clock = new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  L.push(`${C.m}${C.b}◎ RADAR${C.r}${' '.repeat(Math.max(1, W - 7 - clock.length))}${C.dim}${clock}${C.r}`)
-  L.push('')
+  const lane = W - 7 - clock.length - 2
+  L.push(`${C.m}${C.b}◎ RADAR${C.r} ${pet(st, lane, now)} ${C.dim}${clock}${C.r}`)
+  L.push(st.disk && st.disk.freeGB < 10 ? ` ${C.red}${C.b}disk low: ${st.disk.freeGB.toFixed(1)} GB left${C.r}` : '')
 
   // CONTROL: clickable tmux buttons, laid out to fit the sidebar width.
   head('CONTROL')
-  const buttons = []
+  const buttons = [{ row: 0, x0: 8, x1: W - clock.length - 2, action: 'pet' }]
   let line = ' ', x = 1
   for (const b of CONTROLS) {
     const w = b.label.length + 2
@@ -731,14 +753,14 @@ export function render(st, cols, rows, now = Date.now()) {
   head(`CREW ${st.crew.length}${waiting ? ` · ${waiting}!` : ''}`)
   if (!st.crew.length) L.push(`${C.dim} no AI panes in tmux${C.r}`)
   // One line per member: "● claude-67      work 6s  %67" (name left, state + time + pane right).
-  const short = { waiting: `${C.red}${C.b}NEEDS YOU`, working: `${C.y}work`, idle: `${C.dim}idle` }
+  const short = { waiting: `${C.red}${C.b}NEEDS YOU`, working: `${C.y}work`, idle: `${C.dim}idle`, limit: `${C.red}limit`, nap: `${C.dim}nap` }
   for (const c of st.crew) {
     rowMap[L.length] = c.pane
-    const right = `${short[c.state] || label[c.state]}${C.r} ${C.dim}${ago(now - c.since)} ${c.pane}${C.r}`
+    const right = `${short[c.state] || c.state}${C.r} ${C.dim}${ago(now - c.since)} ${c.pane}${C.r}`
     const rightW = strWidth(right.replace(/\x1b\[[0-9;]*m/g, ''))
     const nameW = Math.max(4, W - rightW - 5)
     const name = strWidth(c.name) > nameW ? `${c.name.slice(0, nameW - 1)}…` : c.name
-    L.push(` ${dot[c.state]}${C.r} ${C.b}${name}${C.r}${' '.repeat(Math.max(1, W - 3 - strWidth(name) - rightW))}${right}`)
+    L.push(` ${dotOf(c.state)}${C.r} ${C.b}${name}${C.r}${' '.repeat(Math.max(1, W - 3 - strWidth(name) - rightW))}${right}`)
   }
   L.push('')
 
@@ -835,7 +857,6 @@ export function render(st, cols, rows, now = Date.now()) {
   row('mem', st.mem, `${Math.round(st.mem * 100)}%`.padStart(4))
   if (st.disk) row('disk', st.disk.usedFrac, `${st.disk.freeGB < 10 ? st.disk.freeGB.toFixed(1) : Math.round(st.disk.freeGB)}G`.padStart(4))
   if (st.batt) row('batt', 1 - st.batt.pct / 100, `${st.batt.pct}%`.padStart(4), st.batt.pct / 100)
-  if (st.disk && st.disk.freeGB < 10) L.push(` ${C.red}${C.b}disk low: iCloud evicts files${C.r}`)
   if (st.batt) L.push(` ${C.dim}${st.batt.state}${C.r}`)
   const load = os.loadavg()[0]
   L.push(` ${C.dim}load${C.r} ${load.toFixed(1)} ${C.dim}· up${C.r} ${st.uptime || '-'}`)
@@ -877,8 +898,9 @@ export function render(st, cols, rows, now = Date.now()) {
   const shiftedRows = []
   rowMap.forEach((p, i) => { if (p && i >= off && i < off + view) shiftedRows[i - off] = p })
   const shiftedButtons = buttons.filter(b => b.row >= off && b.row < off + view).map(b => ({ ...b, row: b.row - off }))
-  const more = maxOff ? ` ${C.r}${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}` : ''
-  body.push(`${C.dim}y ok · n acct · s name · m room · r relay${more}${C.r}`)
+  // The arrows come first: at the end they were cut off in a narrow sidebar.
+  const more = maxOff ? `${C.c}${off > 0 ? '▲' : ' '}${off < maxOff ? '▼' : ' '}${C.r} ` : ''
+  body.push(`${more}${C.dim}y ok · n acct · s name · m room · r relay${C.r}`)
   return { text: body.map(l => fit(l, W)).join('\n'), rowMap: shiftedRows, buttons: shiftedButtons }
 }
 
@@ -900,6 +922,7 @@ async function main() {
   // Autowrap off (?7l): a line one cell too wide is clipped instead of wrapping and scrolling the sidebar.
   out.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h')
   const bye = () => {
+    if (leader) try { execFileSync('tmux', letGo(), { timeout: 800, stdio: 'ignore' }) } catch {}
     out.write('\x1b[?1000l\x1b[?1006l\x1b[?7h\x1b[?25h\x1b[?1049l')
     process.exit(0)
   }
@@ -917,6 +940,7 @@ async function main() {
     if (busy) return
     busy = true
     try {
+      wearTheme()
       const was = leader
       leader = !PASSIVE && claimLeader()
       if (leader && !was) adoptAccounts() // start from what the last leader knew
@@ -947,6 +971,7 @@ async function main() {
         S.flashAt = Date.now()
       }
       S.room = room
+      if (leader) await keep(S, text => { S.flash = text; S.flashAt = Date.now() })
     } finally {
       busy = false
     }
@@ -1049,6 +1074,7 @@ async function main() {
       if (m[1] !== '0') return
       const col = Number(m[2]) - 1, row = Number(m[3]) - 1
       const btn = (S.buttons || []).find(b => b.row === row && col >= b.x0 && col <= b.x1)
+      if (btn?.action === 'pet') { S.petted = Date.now(); draw(); return }
       if (btn?.action === 'toggle-accounts') { S.showAllAccounts = !S.showAllAccounts; draw(); return }
       if (btn?.action === 'open-account-picker') { await refreshAgySaved(); S.acctPicker = { mode: 'pick', index: 0, cli: 'claude', nameBuf: '', err: '' }; draw(); return }
       if (btn) {
@@ -1058,9 +1084,9 @@ async function main() {
       }
       const pane = S.rows[row]
       if (pane) {
-        const c = S.crew.find(x => x.pane === pane)
-        if (c?.where) await run('tmux', ['select-window', '-t', c.where])
-        await run('tmux', ['select-pane', '-t', pane])
+        // Also in another tab: that Terminal tab comes to the front.
+        const went = await jump(pane)
+        if (!went.ok && went.message) { S.flash = went.message; S.flashAt = Date.now(); draw() }
       }
       return
     }
@@ -1069,8 +1095,11 @@ async function main() {
     if (s === 'y') {
       const w = S.crew.find(c => c.state === 'waiting')
       if (w) {
-        await run('tmux', ['send-keys', '-t', w.pane, 'Enter'])
-        S.flash = `approved ${w.name}`
+        // Says yes to the question that is there right now, never to one that just changed.
+        const q = questionOf(await run('tmux', ['capture-pane', '-p', '-t', w.pane]))
+        const yes = q?.kind === 'choice' && /^(yes|allow|approve)/i.test(q.options[0].label)
+        const r = yes ? await answer(w.pane, q, q.options[0].key) : { ok: false, message: 'open the answer box: ✦ Menu' }
+        S.flash = r.ok ? `approved ${w.name}` : r.message
       } else S.flash = 'nobody is waiting'
       S.flashAt = Date.now()
     }

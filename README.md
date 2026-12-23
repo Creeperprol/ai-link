@@ -31,9 +31,13 @@ git clone https://github.com/Creeperprol/ai-link.git ~/.claude/mods/ai-link
 ~/.claude/mods/ai-link/install.sh
 ```
 
-`install.sh` links `tmux-radar` into `~/.local/bin`, configures `~/.tmux.conf` so every new tmux session gets the Radar sidebar, sets Terminal.app / iTerm2 to start in tmux with Radar (skip once with `NO_TMUX=1`, or opt out with `--no-autostart`), registers the `link` MCP server in Claude Code / Codex / agy, and installs the `share` skill. Supports `--dry-run`, `--no-start`, and `--uninstall`.
+`install.sh` links `tmux-radar` into `~/.local/bin`, configures `~/.tmux.conf` (the bottom bar, the menus and a Radar sidebar in every new session), sets Terminal.app / iTerm2 to start in tmux with Radar (skip once with `NO_TMUX=1`, or opt out with `--no-autostart`), registers the `link` MCP server in Claude Code / Codex / agy, and installs the `share` skill. Supports `--dry-run`, `--no-start`, and `--uninstall`.
 
 **Windows:** see [`link-bridge/windows-setup.ps1`](link-bridge/windows-setup.ps1).
+
+## The tmux menus
+
+In tmux everything is one click away: **✦ Menu** at the bottom left and **≡** on every pane. Answer waiting AIs, watch all of them live, nap one to free its memory and wake it with its chat, search every chat you ever had, send messages later, save and undo a folder, bring your whole setup back after a restart. The list is in [`TMUX.md`](TMUX.md#6-the-menus-the-bottom-bar-and-what-they-can-do).
 
 ## Commands and tools
 
@@ -77,7 +81,7 @@ claude mcp add link --scope user -e LINK_CLI=claude -- node /path/to/ai-link/lin
 agy mcp add --env LINK_CLI=agy link "$(command -v node)" /path/to/ai-link/link-bridge/server.mjs
 ```
 
-See [`link-bridge/README.md`](link-bridge/README.md) for the tools, the Antigravity and Codex notes (permissions, folder trust, quota) and the helpers `agy-worker.sh`, `agy-image.sh`, `codex-agent.sh`, `link-grid.sh` (up to 8 workers in one tmux window), `big-grid.sh`, `lan.mjs`, which links the sessions of two or more machines on the same Wi-Fi, and `listen.mjs`, a hook that makes sessions read their messages by themselves where nothing can type into the window (Windows). Its tests: `node --test link-bridge/test.mjs`.
+See [`link-bridge/README.md`](link-bridge/README.md) for the tools, the Antigravity and Codex notes (permissions, folder trust, quota) and the helpers `agy-worker.sh`, `agy-image.sh`, `codex-agent.sh`, `link-grid.sh` (up to 8 workers in one tmux window), `big-grid.sh`, `lan.mjs`, which links the sessions of two or more machines on the same Wi-Fi, and `listen.mjs`, a hook that makes sessions read their messages by themselves where nothing can type into the window (Windows). Its tests: `node --test link-bridge/test.mjs link-bridge/test-extras.mjs`.
 
 ## Session names
 

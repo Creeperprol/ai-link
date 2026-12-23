@@ -19,6 +19,7 @@ import { winFocus } from './proc.mjs'
 import { detectModel, shortModel } from './model.mjs'
 import { readHosts } from './hosts.mjs'
 import { readCache } from './accounts.mjs'
+import { jump } from './fleet.mjs'
 
 const DEFAULT_HOME = process.env.LINK_HOME || path.join(os.homedir(), '.ai-link')
 const FRESH_MS = 60_000
@@ -788,8 +789,8 @@ export async function focusSession(item, opts = {}) {
     await run('tmux', ['select-window', '-t', item.pane])
     await run('tmux', ['select-pane', '-t', item.pane])
     if (process.env.TMUX && item.tmuxSession) {
-      await run('tmux', ['switch-client', '-t', item.tmuxSession])
-      return { ok: true, message: `Switched to tmux ${item.name}` }
+      const went = await jump(item.pane)
+      return { ok: went.ok, message: went.ok ? `Switched to tmux ${item.name}` : went.message }
     }
     // Outside tmux on macOS: focus an attached Terminal client if one exists, else open Terminal and attach.
     if (process.platform === 'darwin' && item.tmuxSession) {
@@ -928,7 +929,7 @@ async function launchCliCommand(cmd, { label, dir, tmuxSidebar, inTmux, tmuxSess
     if (!created.ok) return { ok: false, message: `Could not open ${label} in tmux` }
 
     if (process.env.TMUX) {
-      await run('tmux', ['switch-client', '-t', targetSession])
+      await jump(created.stdout.trim() || `=${targetSession}:`)
       return { ok: true, message: `Opened ${label} in tmux (${targetSession})` }
     }
     if (process.platform === 'darwin') {
@@ -1007,7 +1008,7 @@ async function resolveTargetTmuxSession(item, opts = {}) {
 
 async function attachOrFocusTmuxSession(targetSession) {
   if (process.env.TMUX) {
-    await run('tmux', ['switch-client', '-t', targetSession])
+    await jump(`=${targetSession}:`)
     return
   }
   if (process.platform === 'darwin') {

@@ -290,8 +290,8 @@ test('default session names are <cli>-<tmux pane number>, with no folder or user
   await watcher.init()
   a = mk('claude', os.homedir())
   b = mk('codex', os.tmpdir())
-  await new Promise(r => setTimeout(r, 600))
-  const seen = (await watcher.tool('link_peers')).text
+  let seen = ''
+  for (let i = 0; i < 40 && !(/claude-\d+\s+\[claude\]/.test(seen) && /codex-\d+\s+\[codex\]/.test(seen)); i++) { await new Promise(r => setTimeout(r, 200)); seen = (await watcher.tool('link_peers')).text }
   assert.match(seen, /claude-\d+\s+\[claude\]/)
   assert.match(seen, /codex-\d+\s+\[codex\]/)
   assert.doesNotMatch(seen, new RegExp(`-${path.basename(os.homedir())}-|-home-|-${path.basename(os.tmpdir())}-`))
@@ -1308,7 +1308,8 @@ test('tmux-radar.sh validates args, resolves symlinks, and adds Radar without du
   assert.equal(spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles'], { encoding: 'utf8' }).stdout.trim(), 'on')
   assert.equal(spawnSync('tmux', ['-L', sock, 'display-message', '-p', '-t', '=plain:', '#{E:set-titles-string}'], { encoding: 'utf8' }).stdout.trim(), 'plain', 'no AI: just the name')
   const border = spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'pane-border-format'], { encoding: 'utf8' }).stdout.trim()
-  assert.ok(fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8').includes(border), 'server.mjs and tmux-radar.sh set the same pane name format')
+  assert.equal(border, '#{E:@border}', 'the pane line comes from ai-link.conf')
+  assert.ok(fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8').includes(`'${border}'`), 'server.mjs leaves the line of ai-link.conf alone')
   const titleFormat = spawnSync('tmux', ['-L', sock, 'show-options', '-gv', 'set-titles-string'], { encoding: 'utf8' }).stdout
   assert.ok(['🟠', '🟢', '🔵'].every(d => titleFormat.includes(d)))
 })
@@ -1336,8 +1337,8 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   const tmux1 = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
   assert.ok(zsh1.includes('# user zshrc') && zsh1.includes('tmux-radar --auto'))
   assert.ok(tmux1.includes('# user tmux') && tmux1.includes('tmux-radar.sh'))
-  assert.ok(tmux1.includes('set -g set-titles on'))
-  assert.match(tmux1, /set -g set-titles-string '.*🟠.*🟢.*🔵.*#S'/)
+  assert.ok(tmux1.includes('/link-bridge/ai-link.conf'), 'bar, pane names, tab titles and menus come from ai-link.conf')
+  assert.ok(fs.readlinkSync(path.join(home, '.local', 'bin', 'ai')).endsWith('/link-bridge/ai'))
 
   // Idempotent on second run.
   const run2 = spawnSync('bash', [installSh, '--no-start', '--skip-mcp'], { env, encoding: 'utf8' })
@@ -1353,8 +1354,8 @@ test('install.sh sets up tmux-radar, ~/.tmux.conf, ~/.zshrc idempotently and uni
   const tmuxAfter = fs.readFileSync(path.join(home, '.tmux.conf'), 'utf8')
   assert.ok(zshAfter.includes('# user zshrc') && !zshAfter.includes('# >>> ai-link radar >>>'))
   assert.ok(tmuxAfter.includes('# user tmux') && !tmuxAfter.includes('# >>> ai-link radar >>>'))
-  assert.ok(!tmuxAfter.includes('set -g set-titles on'))
-  assert.ok(!tmuxAfter.includes('set-titles-string'))
+  assert.ok(!tmuxAfter.includes('ai-link.conf'))
+  assert.ok(!fs.existsSync(path.join(home, '.local', 'bin', 'ai')))
 })
 
 test('radar.mjs: one leader at a time, takes over when it is gone; one capture call for all panes', async () => {

@@ -72,15 +72,39 @@ All in `link-bridge/` (macOS / Linux, need tmux):
 | `./terminal-simple-title.sh` | macOS only: creates and applies a `<profile> Simple` Terminal profile so tab/window titles show only the tmux session name |
 | `./ai-tab-title.py` | Tab names outside tmux: `set <claude\|codex\|agy> [name]`, `clear`; also the agy `title` command and a Claude status line helper |
 
-`tmux-radar.sh` and `install.sh` turn on `set-titles`: a tab shows a dot for each kind of AI in the window (🟠 Claude, 🟢 Codex, 🔵 agy) and the tmux session name, and follows renames.
-
-Each pane shows its name and code (`host %494`) on top, coloured by AI: Claude orange, Codex green, agy blue. To rename the session (and its tab) click **rename** in Radar or double-click the session name at the bottom left. Double-click a pane's name to rename the pane; `/rename` in Claude renames it too.
-
 Outside tmux each CLI writes its own title, so turn that off and use the script: Claude `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, Codex `-c 'tui.terminal_title=[]'`, agy `"title": {"type": "command", "command": "<path>/ai-tab-title.py agy"}` in `~/.gemini/antigravity-cli/settings.json`.
 
 Grid workers run with their approval and sandbox bypass flags, so only point them at folders you trust.
 
-## 6. See and drive tmux sessions from your phone
+## 6. The menus, the bottom bar and what they can do
+
+`install.sh` (and `tmux-radar.sh`) load [`link-bridge/ai-link.conf`](link-bridge/ai-link.conf). It is made for tmux 3.8 (an older one may miss the ≡ button: right-click the name instead) and works with the mouse only; nothing in it runs in the background. The live numbers come from Radar.
+
+| Where | What |
+|---|---|
+| **✦ Menu**, bottom left | Everything below, plus "What can I do?", a list that opens each one |
+| **≡** on top of a pane, or a right click on its name | What you can do with this AI: copy its last answer, pass it on, screenshot, send later, nap, save point, rename, bigger, close |
+| Bottom bar | ❗ who needs you, ● working, ○ idle, 💤 napping, ⏰ waiting messages, memory, the fullest limit and when it runs out. Each number opens its screen |
+| Pane line | State, name (coloured by AI: Claude orange, Codex green, agy blue), pane code, how full a Claude chat is. The frame turns red when the AI needs you |
+| Tab title | ❗ when an AI inside needs you, a dot per kind of AI (🟠 🟢 🔵), the session name |
+
+| Feature | How it works |
+|---|---|
+| Answer box | Shows the question of every waiting AI with its answers. An answer is only pressed while that same question is still on the screen |
+| Camera wall | All AIs live on one screen; click one to go there. It opens or raises the Terminal tab and never moves a tab to another session (that would close a session with `destroy-unattached`) |
+| Find any chat | Searches everything you typed to Claude, Codex and agy, in all accounts, and opens the chat again |
+| Shout, send later, pass on | One message to many AIs; when it is free, at a time, or when its limit opens again; the last answer of one AI to another. Text is never typed into an open question |
+| Nap | Ends the AI and its helper programs, so all their memory is free; a click wakes the same chat with the same account, folder and options. Refused while it works, asks, runs something of its own or has unsent text |
+| Memory, Limits | Real memory per AI (swapped memory too) and per helper; what is left per account, when it will be full, the account with the most room |
+| Save points | A copy of a project folder that takes about a second and almost no space (APFS), and going back to it. Going back saves the present state first. The newest 15 are kept; never the home folder or folders with logins |
+| Reopen, my setup | Closed AIs come back with their chat. After a restart the bar offers all tabs and AIs of before, asleep |
+| AI Wrapped, themes | Your numbers as a show, made on your computer; eight looks, previewed while you move over them |
+
+Files are in `~/.ai-link/extras` (chats stay where the AIs keep them). The same screens from a shell: `ai help`, `ai wall`, `ai find`, `ai memory`, ...
+
+To rename a session (and its tab) click **rename** in Radar or double-click the session name at the bottom left; double-click a pane's name to rename the pane, or use `/rename` in Claude.
+
+## 7. See and drive tmux sessions from your phone
 
 1. On the Mac, keep the cloud agent running: `node link-bridge/cloud-agent.mjs` (needs `~/.ai-link/cloud.json` with the relay `url` and `key`).
 2. In **AI Remote**, set the server URL and key in Settings, tap the pairing link `ailink://pair?url=<relay url>&key=<key>`, or build the app with `ai-remote/AILinkRemote/Local.xcconfig` (see `ai-remote/README.md`).
@@ -88,7 +112,7 @@ Grid workers run with their approval and sandbox bypass flags, so only point the
 
 Only sessions with a tmux pane have a live Terminal view; others say "No tmux pane for this session". Claude Code and Codex draw in the alternate screen, which has no tmux scrollback, so use Chat to read back.
 
-## 7. Stop sessions
+## 8. Stop sessions
 
 ```sh
 tmux kill-session -t work          # one session and every AI in it
@@ -96,7 +120,7 @@ tmux kill-server                   # every tmux session
 link-bridge/tmux-reap.sh sweep     # unattached @autokill sessions and children that ignore SIGHUP (agy)
 ```
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
