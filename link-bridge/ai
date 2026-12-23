@@ -7,7 +7,7 @@ while [ -L "$self" ]; do
   case "$to" in /*) self="$to" ;; *) self="$(dirname "$self")/$to" ;; esac
 done
 here="$(cd "$(dirname "$self")" && pwd -P)"
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.local/bin"
 export PATH
 [ -x "${NODE_BIN:-}" ] || NODE_BIN="$(command -v node)" || { echo "ai-link needs node (brew install node)" >&2; exit 1; }
 # On a busy Mac node takes a second or two to start: a pop-up says so at once instead of looking dead.

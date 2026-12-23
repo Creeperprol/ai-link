@@ -94,7 +94,7 @@ Grid workers run with their approval and sandbox bypass flags, so only point the
 | Camera wall | All AIs live on one screen; click one to go there. It opens or raises the Terminal tab and never moves a tab to another session (that would close a session with `destroy-unattached`) |
 | Find any chat | Searches everything you typed to Claude, Codex and agy, in all accounts, and opens the chat again |
 | Shout, send later, pass on | One message to many AIs; when it is free, at a time, or when its limit opens again; the last answer of one AI to another. Text is never typed into an open question |
-| Nap | Ends the AI and its helper programs, so all their memory is free; a click wakes the same chat with the same account, folder and options. Refused while it works, asks, runs something of its own or has unsent text |
+| Nap | Ends the AI and its helper programs, so all their memory is free; a click wakes the same chat with the same account, folder and options. Refused while it works, asks, runs something of its own or has unsent text. A Codex started without `-c` options frees only about 25 MB: its helpers belong to Codex's shared server, which stays on |
 | Memory, Limits | Real memory per AI (swapped memory too) and per helper; what is left per account, when it will be full, the account with the most room |
 | Save points | A copy of a project folder that takes about a second and almost no space (APFS), and going back to it. Going back saves the present state first. The newest 15 are kept; never the home folder or folders with logins |
 | Reopen, my setup | Closed AIs come back with their chat. After a restart the bar offers all tabs and AIs of before, asleep |
