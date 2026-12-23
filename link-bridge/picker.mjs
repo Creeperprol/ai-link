@@ -843,6 +843,10 @@ const shq = v => `'${String(v).replace(/'/g, `'\\''`)}'`
 
 const CLAUDE_CLEAN_ENV = 'env -u TMUX -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_SESSION_ATTENDED -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_ENTRYPOINT -u AI_AGENT COLORTERM=truecolor'
 
+// tmux runs these commands without the user's shell functions, so the flag the agy() function adds must be here,
+// as in the other launchers (team.mjs, tmux-open.sh).
+const AGY_BYPASS = '--dangerously-skip-permissions'
+
 export function resumeCommandFor(cli, sessionId, dir = '') {
   const c = normalizeCli(cli)
   if (!sessionId || !SAFE_SESSION_ID.test(sessionId)) return ''
@@ -855,7 +859,7 @@ export function resumeCommandFor(cli, sessionId, dir = '') {
     return `codex resume ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\"" ${shq(sessionId)}`
   }
   if (c === 'agy') {
-    return `LINK_CLI=agy LINK_NAME=${tag} agy --resume ${shq(sessionId)}`
+    return `LINK_CLI=agy LINK_NAME=${tag} agy --resume ${shq(sessionId)} ${AGY_BYPASS}`
   }
   return ''
 }
@@ -871,7 +875,7 @@ export function continueCommandFor(cli, dir = '') {
     return `codex resume --last ${cdArg}-c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""`
   }
   if (c === 'agy') {
-    return `LINK_CLI=agy LINK_NAME=${tag} agy --continue`
+    return `LINK_CLI=agy LINK_NAME=${tag} agy --continue ${AGY_BYPASS}`
   }
   return ''
 }
@@ -985,7 +989,7 @@ async function spawnNewCli(cli, opts = {}) {
     ? `${CLAUDE_CLEAN_ENV} LINK_CLI=claude LINK_NAME=${tag} claude`
     : cli === 'codex'
       ? `codex -C ${shq(dir)} -c 'mcp_servers.link.env.LINK_NAME="${tag}"' -c "mcp_servers.link.env.LINK_PANE=\\"$TMUX_PANE\\""`
-      : `LINK_CLI=agy LINK_NAME=${tag} agy`
+      : `LINK_CLI=agy LINK_NAME=${tag} agy ${AGY_BYPASS}`
   return launchCliCommand(cmd, { ...opts, dir, label: tag })
 }
 

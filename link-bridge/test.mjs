@@ -725,11 +725,11 @@ test('picker.mjs discovers past Claude, Codex and agy sessions and resumes/conti
   // Resume commands and focusSession delegation
   assert.match(resumeCommandFor('claude', '11111111-1111-1111-1111-111111111111'), /claude --resume '11111111-1111-1111-1111-111111111111'/)
   assert.match(resumeCommandFor('codex', '22222222-2222-2222-2222-222222222222', '/work/api'), /codex resume -C '\/work\/api'.*'22222222-2222-2222-2222-222222222222'/)
-  assert.match(resumeCommandFor('agy', '33333333-3333-3333-3333-333333333333'), /agy --resume '33333333-3333-3333-3333-333333333333'/)
+  assert.match(resumeCommandFor('agy', '33333333-3333-3333-3333-333333333333'), /agy --resume '33333333-3333-3333-3333-333333333333' --dangerously-skip-permissions$/)
   assert.equal(resumeCommandFor('claude', 'bad;rm -rf /'), '')
   assert.match(continueCommandFor('claude'), /claude --continue/)
   assert.match(continueCommandFor('codex'), /codex resume --last/)
-  assert.match(continueCommandFor('agy'), /agy --continue/)
+  assert.match(continueCommandFor('agy'), /agy --continue --dangerously-skip-permissions$/)
   assert.equal(ago(3 * 86_400_000), '3d')
 
   const logFile = path.join(root, 'resume.log')
